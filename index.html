@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#07090b" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <title>满仓拿住！</title>
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <div id="viewport" class="game-viewport">
+        <div class="ambient-glow" id="ambientGlow" aria-hidden="true"></div>
+
+        <!-- Top HUD -->
+        <header class="top-hud">
+          <div class="asset-block">
+            <div class="asset-label-row">
+              <span class="asset-label">总资产</span>
+              <span class="round-badge" id="roundBadge" hidden>DEMO</span>
+            </div>
+            <div class="asset-value tabular-nums" id="assetValue">¥100,000</div>
+            <div class="status-row">
+              <span class="status-text" id="statusText">演示 · 按住下方按钮开一局</span>
+            </div>
+            <div class="progress-track" id="progressTrack" aria-hidden="true">
+              <div class="progress-fill" id="progressFill"></div>
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <button
+              class="icon-btn"
+              id="btnHistory"
+              type="button"
+              aria-label="历史战绩"
+              title="历史战绩"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9" />
+                <polyline points="12 7 12 12 15.5 14" />
+              </svg>
+            </button>
+            <button
+              class="icon-btn"
+              id="btnRestart"
+              type="button"
+              aria-label="重开一局"
+              title="重开一局"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                <polyline points="21 3 21 9 15 9" />
+              </svg>
+            </button>
+            <button
+              class="icon-btn"
+              id="btnSound"
+              type="button"
+              aria-label="音效开关"
+              title="音效开关"
+            >
+              <svg id="iconSoundOn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+              </svg>
+              <svg id="iconSoundOff" hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                <line x1="23" y1="9" x2="17" y2="15" />
+                <line x1="17" y1="9" x2="23" y2="15" />
+              </svg>
+            </button>
+            <button
+              class="icon-btn"
+              id="btnFullscreen"
+              type="button"
+              aria-label="全屏切换"
+              title="全屏切换"
+            >
+              <svg id="iconFsEnter" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="15 3 21 3 21 9" />
+                <polyline points="9 21 3 21 3 15" />
+                <polyline points="21 15 21 21 15 21" />
+                <polyline points="3 9 3 3 9 3" />
+              </svg>
+              <svg id="iconFsExit" hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="4 14 10 14 10 20" />
+                <polyline points="20 10 14 10 14 4" />
+                <polyline points="14 20 14 14 20 14" />
+                <polyline points="10 4 10 10 4 10" />
+              </svg>
+            </button>
+          </div>
+        </header>
+
+        <!-- Golden Top Badge Banner (e.g. 卖在最高点 / 精准抄底) -->
+        <div class="top-banner-layer" id="topBannerLayer" aria-live="polite"></div>
+
+        <!-- Real-time 60fps K-Line Canvas Stage -->
+        <main class="chart-stage" id="chartStage">
+          <canvas id="chartCanvas"></canvas>
+          <!-- Center-right dramatic callout stack (逃顶 / 完美躲过 / 本局新高一笔 / 卖飞) -->
+          <div class="callout-layer" id="calloutLayer" aria-hidden="true"></div>
+        </main>
+
+        <!-- Bottom One-Finger Action Area -->
+        <footer class="control-dock">
+          <div class="hold-btn-wrap">
+            <div class="btn-ripple ripple-1" id="ripple1" aria-hidden="true"></div>
+            <div class="btn-ripple ripple-2" id="ripple2" aria-hidden="true"></div>
+            <button
+              class="hold-btn"
+              id="holdBtn"
+              type="button"
+              aria-label="按住满仓买入，松手全部卖出"
+            >
+              <span class="hold-btn-core">
+                <span class="hold-btn-main" id="holdBtnMain">按住</span>
+                <span class="hold-btn-sub" id="holdBtnSub">买入</span>
+              </span>
+            </button>
+          </div>
+          <div class="control-hint" id="controlHint">
+            <span>按住满仓买入 · 松手全部卖出</span>
+            <span class="desktop-kbd-hint">空格 Space</span>
+          </div>
+        </footer>
+
+        <!-- End-of-Round Summary Modal -->
+        <div class="modal-backdrop" id="resultModal" hidden>
+          <div class="modal-card result-card" role="dialog" aria-modal="true" aria-labelledby="resultTitle">
+            <div class="result-top">
+              <div class="result-tag" id="resultTag">本局结算</div>
+              <div class="result-persona" id="resultTitle">逃顶之神</div>
+              <p class="result-quote" id="resultQuote">每一波高潮都在最高点抽身，庄家看了都要递烟。</p>
+            </div>
+
+            <div class="result-hero">
+              <div class="result-hero-label">最终总资产</div>
+              <div class="result-hero-equity tabular-nums" id="resultEquity">¥167,992</div>
+              <div class="result-hero-return tabular-nums" id="resultReturn">+68.0% (+¥67,992)</div>
+            </div>
+
+            <div class="result-grid">
+              <div class="stat-cell">
+                <span class="stat-label">交易笔数</span>
+                <span class="stat-val tabular-nums" id="statTrades">0 笔</span>
+              </div>
+              <div class="stat-cell">
+                <span class="stat-label">交易胜率</span>
+                <span class="stat-val tabular-nums" id="statWinRate">0%</span>
+              </div>
+              <div class="stat-cell">
+                <span class="stat-label">单笔最高</span>
+                <span class="stat-val tabular-nums" id="statBestTrade">--</span>
+              </div>
+              <div class="stat-cell">
+                <span class="stat-label">完美躲过</span>
+                <span class="stat-val tabular-nums" id="statMaxDodged">--</span>
+              </div>
+            </div>
+
+            <div class="result-actions">
+              <button class="primary-btn" id="btnPlayAgain" type="button">再来一局</button>
+              <button class="ghost-btn" id="btnResultHistory" type="button">查看历史战绩</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- History Records Modal -->
+        <div class="modal-backdrop" id="historyModal" hidden>
+          <div class="modal-card history-card" role="dialog" aria-modal="true" aria-labelledby="historyTitle">
+            <div class="modal-header">
+              <div>
+                <h2 class="modal-title" id="historyTitle">历史战绩</h2>
+                <p class="modal-subtitle" id="historySummary">最高资产 ¥100,000 · 共 0 局</p>
+              </div>
+              <button class="icon-btn small" id="btnCloseHistory" type="button" aria-label="关闭">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+              </button>
+            </div>
+            <div class="history-list" id="historyList"></div>
+            <div class="history-footer">
+              <button class="ghost-btn danger-text" id="btnClearHistory" type="button">清空记录</button>
+              <button class="ghost-btn" id="btnCloseHistoryBottom" type="button">返回盘面</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
