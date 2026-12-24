@@ -16,13 +16,49 @@
     <div id="app" class="app-shell">
       <div id="viewport" class="game-viewport">
         <div class="ambient-glow" id="ambientGlow" aria-hidden="true"></div>
+        <div class="leverage-vignette" id="leverageVignette" aria-hidden="true"></div>
+        <div class="liq-flash" id="liqFlash" aria-hidden="true"></div>
+
+        <!-- Compact 3-Mode Capsule Switcher -->
+        <nav class="mode-bar" aria-label="游戏模式">
+          <div class="mode-segmented" id="modeSegmented" role="tablist">
+            <button
+              class="mode-pill is-active"
+              type="button"
+              role="tab"
+              aria-selected="true"
+              data-mode="history"
+            >
+              盲盒历史
+            </button>
+            <button
+              class="mode-pill"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              data-mode="daily"
+            >
+              每日挑战
+              <span class="daily-done-dot" id="dailyDoneDot" hidden aria-label="今日已完成"></span>
+            </button>
+            <button
+              class="mode-pill"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              data-mode="classic"
+            >
+              经典随机
+            </button>
+          </div>
+        </nav>
 
         <!-- Top HUD -->
         <header class="top-hud">
           <div class="asset-block">
             <div class="asset-label-row">
               <span class="asset-label">总资产</span>
-              <span class="round-badge" id="roundBadge" hidden>DEMO</span>
+              <span class="clue-chip" id="clueChip">神秘标的 · 2021 年冬</span>
             </div>
             <div class="asset-value tabular-nums" id="assetValue">¥100,000</div>
             <div class="status-row">
@@ -38,8 +74,8 @@
               class="icon-btn"
               id="btnHistory"
               type="button"
-              aria-label="历史战绩"
-              title="历史战绩"
+              aria-label="历史战绩与图鉴"
+              title="历史战绩与图鉴"
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                 <circle cx="12" cy="12" r="9" />
@@ -99,26 +135,48 @@
           </div>
         </header>
 
-        <!-- Golden Top Badge Banner (e.g. 卖在最高点 / 精准抄底) -->
+        <!-- Golden Top Badge Banner (e.g. 卖在最高点 / 精准抄底 / 利好出尽) -->
         <div class="top-banner-layer" id="topBannerLayer" aria-live="polite"></div>
 
         <!-- Real-time 60fps K-Line Canvas Stage -->
         <main class="chart-stage" id="chartStage">
+          <!-- Breaking Financial News Ticker (slides in smoothly with 1.5s countdown bar) -->
+          <div class="news-banner" id="newsBanner" aria-live="polite" hidden>
+            <div class="news-banner-top">
+              <span class="news-tag" id="newsTag">⚡ 盘中急电</span>
+              <span class="news-timer tabular-nums" id="newsTimer">1.5s</span>
+            </div>
+            <div class="news-headline" id="newsHeadline"></div>
+            <div class="news-countdown-track">
+              <div class="news-countdown-fill" id="newsCountdownFill"></div>
+            </div>
+          </div>
+
           <canvas id="chartCanvas"></canvas>
-          <!-- Center-right dramatic callout stack (逃顶 / 完美躲过 / 本局新高一笔 / 卖飞) -->
+          <!-- Center-right dramatic callout stack -->
           <div class="callout-layer" id="calloutLayer" aria-hidden="true"></div>
         </main>
 
-        <!-- Bottom One-Finger Action Area -->
+        <!-- Bottom One-Finger Action Area with Upward-Swipe Leverage Rail -->
         <footer class="control-dock">
-          <div class="hold-btn-wrap">
+          <div class="hold-btn-wrap" id="holdBtnWrap">
+            <!-- Minimal vertical leverage rail (fades in ONLY while holding) -->
+            <div class="leverage-rail" id="leverageRail" aria-hidden="true">
+              <div class="leverage-rail-track">
+                <div class="leverage-rail-fill" id="leverageRailFill"></div>
+              </div>
+              <div class="leverage-node" data-tier="5">5x ⚡</div>
+              <div class="leverage-node" data-tier="3">3x 🔥</div>
+              <div class="leverage-node is-active" data-tier="1">1x</div>
+            </div>
+
             <div class="btn-ripple ripple-1" id="ripple1" aria-hidden="true"></div>
             <div class="btn-ripple ripple-2" id="ripple2" aria-hidden="true"></div>
             <button
               class="hold-btn"
               id="holdBtn"
               type="button"
-              aria-label="按住满仓买入，松手全部卖出"
+              aria-label="按住满仓买入，上滑开 3x 或 5x 杠杆，松手全部卖出"
             >
               <span class="hold-btn-core">
                 <span class="hold-btn-main" id="holdBtnMain">按住</span>
@@ -127,16 +185,29 @@
             </button>
           </div>
           <div class="control-hint" id="controlHint">
-            <span>按住满仓买入 · 松手全部卖出</span>
-            <span class="desktop-kbd-hint">空格 Space</span>
+            <span id="controlHintText">按住满仓 · 上滑开 3x/5x 杠杆 · 松手卖出</span>
+            <span class="desktop-kbd-hint">Space · W/S</span>
           </div>
         </footer>
 
         <!-- End-of-Round Summary Modal -->
         <div class="modal-backdrop" id="resultModal" hidden>
           <div class="modal-card result-card" role="dialog" aria-modal="true" aria-labelledby="resultTitle">
+            <!-- Historical Scenario Reveal Box (blind-box & daily challenge) -->
+            <div class="reveal-box" id="revealBox" hidden>
+              <div class="reveal-meta-row">
+                <span class="reveal-kicker" id="revealKicker">✦ 历史名场面揭晓</span>
+                <span class="reveal-progress" id="revealProgress">已解锁 1/10</span>
+              </div>
+              <div class="reveal-title" id="revealTitle">2021 GameStop（GME）世纪逼空</div>
+              <div class="reveal-comment" id="revealComment">“在拔网线前松手的，才是传奇。”</div>
+            </div>
+
             <div class="result-top">
-              <div class="result-tag" id="resultTag">本局结算</div>
+              <div class="result-tag-row">
+                <span class="result-tag" id="resultTag">本局结算</span>
+                <span class="result-beat-pill" id="resultBeatPill">跑赢 88% 散户</span>
+              </div>
               <div class="result-persona" id="resultTitle">逃顶之神</div>
               <p class="result-quote" id="resultQuote">每一波高潮都在最高点抽身，庄家看了都要递烟。</p>
             </div>
@@ -149,12 +220,8 @@
 
             <div class="result-grid">
               <div class="stat-cell">
-                <span class="stat-label">交易笔数</span>
+                <span class="stat-label">交易 / 胜率</span>
                 <span class="stat-val tabular-nums" id="statTrades">0 笔</span>
-              </div>
-              <div class="stat-cell">
-                <span class="stat-label">交易胜率</span>
-                <span class="stat-val tabular-nums" id="statWinRate">0%</span>
               </div>
               <div class="stat-cell">
                 <span class="stat-label">单笔最高</span>
@@ -164,21 +231,29 @@
                 <span class="stat-label">完美躲过</span>
                 <span class="stat-val tabular-nums" id="statMaxDodged">--</span>
               </div>
+              <div class="stat-cell">
+                <span class="stat-label">最高杠杆</span>
+                <span class="stat-val tabular-nums" id="statMaxLeverage">1x</span>
+              </div>
             </div>
 
             <div class="result-actions">
               <button class="primary-btn" id="btnPlayAgain" type="button">再来一局</button>
-              <button class="ghost-btn" id="btnResultHistory" type="button">查看历史战绩</button>
+              <div class="share-action-row">
+                <button class="secondary-btn" id="btnSavePoster" type="button">保存战绩图</button>
+                <button class="secondary-btn" id="btnCopyShare" type="button">复制战绩</button>
+              </div>
+              <button class="ghost-btn" id="btnResultHistory" type="button">查看历史战绩与图鉴</button>
             </div>
           </div>
         </div>
 
-        <!-- History Records Modal -->
+        <!-- History & Compendium Modal -->
         <div class="modal-backdrop" id="historyModal" hidden>
           <div class="modal-card history-card" role="dialog" aria-modal="true" aria-labelledby="historyTitle">
             <div class="modal-header">
               <div>
-                <h2 class="modal-title" id="historyTitle">历史战绩</h2>
+                <h2 class="modal-title" id="historyTitle">战绩与图鉴</h2>
                 <p class="modal-subtitle" id="historySummary">最高资产 ¥100,000 · 共 0 局</p>
               </div>
               <button class="icon-btn small" id="btnCloseHistory" type="button" aria-label="关闭">
@@ -188,7 +263,21 @@
                 </svg>
               </button>
             </div>
+
+            <div class="history-tabs" role="tablist">
+              <button class="history-tab is-active" id="tabRecords" type="button" role="tab" aria-selected="true">
+                近期战绩
+              </button>
+              <button class="history-tab" id="tabCompendium" type="button" role="tab" aria-selected="false">
+                历史图鉴 <span id="compendiumTabCount">(0/10)</span>
+              </button>
+            </div>
+
+            <div class="daily-status-bar" id="dailyStatusBar" hidden></div>
+
             <div class="history-list" id="historyList"></div>
+            <div class="compendium-list" id="compendiumList" hidden></div>
+
             <div class="history-footer">
               <button class="ghost-btn danger-text" id="btnClearHistory" type="button">清空记录</button>
               <button class="ghost-btn" id="btnCloseHistoryBottom" type="button">返回盘面</button>

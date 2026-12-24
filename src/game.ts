@@ -1,27 +1,49 @@
 import { SoundEngine } from './audio';
 import { KLineChart } from './chart';
 import { MonsterMarket } from './market';
+import {
+  HISTORICAL_SCENARIOS,
+  createRng,
+  generateClassicNewsEvents,
+  getDailyChallengeSpec,
+  getTodayDateKey,
+  pickBlindBoxScenario,
+} from './scenarios';
 import type {
+  ActiveNewsState,
   ActivePosition,
   CompletedTrade,
+  DailyRecord,
   GameMode,
+  HistoricalScenario,
   HistoryStore,
+  LeverageTier,
+  NewsEventSpec,
+  PlayMode,
+  PosterRoundData,
   PostSellTracker,
   RoundSummary,
   TradeMarker,
 } from './types';
 
+export interface HudSnapshot {
+  mode: GameMode;
+  playMode: PlayMode;
+  equity: number;
+  initialEquity: number;
+  holding: boolean;
+  holdingProfit: boolean;
+  leverage: LeverageTier;
+  tradeCount: number;
+  remainingSec: number;
+  progress: number;
+  clueLabel: string;
+  dailyCompletedToday: boolean;
+  activeNews: ActiveNewsState | null;
+}
+
 export interface GameUICallbacks {
-  onHudUpdate: (hud: {
-    mode: GameMode;
-    equity: number;
-    initialEquity: number;
-    holding: boolean;
-    holdingProfit: boolean;
-    tradeCount: number;
-    remainingSec: number;
-    progress: number;
-  }) => void;
+  onHudUpdate: (hud: HudSnapshot) => void;
   onTopBanner: (text: string, variant: 'gold' | 'red' | 'green') => void;
   onCallout: (payload: {
     eyebrow?: string;
@@ -31,14 +53,16 @@ export interface GameUICallbacks {
     stickyKey?: string;
   }) => void;
   onClearStickyCallouts: () => void;
-  onAtmosphere: (kind: 'surge' | 'escape' | 'crash' | 'dip', intensity: number) => void;
-  onRoundEnded: (summary: RoundSummary) => void;
+  onAtmosphere: (kind: 'surge' | 'escape' | 'crash' | 'dip' | 'liquidation', intensity: number) => void;
+  onRoundEnded: (summary: RoundSummary, posterData: PosterRoundData) => void;
 }
 
 const HISTORY_STORAGE_KEY = 'hold_all_in_history_v1';
 const INITIAL_EQUITY = 100_000;
 const BUST_EQUITY_THRESHOLD = 1_500;
-const PROFIT_MILESTONES = [5_000, 10_000, 20_000, 30_000, 50_000, 80_000, 120_000, 200_000];
+const NEWS_COUNTDOWN_SEC = 1.5;
+const NEWS_IMPACT_LINGER_SEC = 1.45;
+const PROFIT_MILESTONES = [5_000, 10_000, 20_000, 30_000, 50_000, 80_000, 120_000, 200_000, 350_000];
 const LOSS_MILESTONES = [5_000, 10_000, 20_000, 30_000, 50_000];
 const ESCAPE_TIERS = [0.05, 0.1, 0.2, 0.3, 0.4];
 const SOLD_EARLY_TIERS = [0.08, 0.16, 0.28];
@@ -65,6 +89,19 @@ export class HoldAllInGame {
 
   private ui: GameUICallbacks;
   private mode: GameMode = 'demo';
+  private playMode: PlayMode = 'history';
+
+  // Active scenario & deterministic daily challenge state
+  private activeScenario: HistoricalScenario | null = null;
+  private lastScenarioId: string | undefined = undefined;
+  private dailyDateKey: string | null = null;
+  private activeSeed: number | null = null;
+
+  // Breaking news state
+  private newsQueue: NewsEventSpec[] = [];
+  private triggeredNewsIds = new Set<string>();
+  private activeNews: ActiveNewsState | null = null;
+  private newsImpactFlash = 0;
 
   // Financial state
   private cashEquity = INITIAL_EQUITY;
@@ -74,11 +111,16 @@ export class HoldAllInGame {
   private markers: TradeMarker[] = [];
   private trades: CompletedTrade[] = [];
   private nextTradeId = 1;
+  private maxLeverageUsedInRound: LeverageTier = 1;
 
-  // High-water tracking for emotional callouts
+  // High-water tracking
   private roundPeakReturnPct = 0.08;
   private bestSingleTradePct = 0.04;
   private lastPeakCalloutMs = 0;
+
+  // Last round summary & poster snapshot (in memory)
+  public lastSummary: RoundSummary | null = null;
+  public lastPosterData: PosterRoundData | null = null;
 
   // Loop
   private rafId: number | null = null;
@@ -88,9 +130,84 @@ export class HoldAllInGame {
   constructor(canvas: HTMLCanvasElement, ui: GameUICallbacks) {
     this.ui = ui;
     this.sound = new SoundEngine();
-    this.market = new MonsterMarket(true);
     this.chart = new KLineChart(canvas);
+
+    // Prepare initial blind-box scenario for demo preview
+    this.prepareScenarioForMode('history');
+    this.market = new MonsterMarket(true, {
+      scenario: this.activeScenario,
+      seed: this.activeSeed,
+    });
     this.emitHud();
+  }
+
+  private prepareScenarioForMode(playMode: PlayMode): void {
+    this.playMode = playMode;
+    if (playMode === 'daily') {
+      const daily = getDailyChallengeSpec(getTodayDateKey());
+      this.dailyDateKey = daily.dateKey;
+      this.activeSeed = daily.seed;
+      this.activeScenario = daily.scenario;
+      this.newsQueue = daily.scenario.newsEvents.map((n) => ({ ...n }));
+    } else if (playMode === 'history') {
+      const store = HoldAllInGame.loadHistory();
+      const picked = pickBlindBoxScenario(store.unlockedScenarioIds, this.lastScenarioId);
+      this.dailyDateKey = null;
+      this.activeSeed = null;
+      this.activeScenario = picked;
+      this.lastScenarioId = picked.id;
+      this.newsQueue = picked.newsEvents.map((n) => ({ ...n }));
+    } else {
+      this.dailyDateKey = null;
+      this.activeSeed = null;
+      this.activeScenario = null;
+      const classicSeed = Math.floor(Math.random() * 0xffffffff);
+      this.newsQueue = generateClassicNewsEvents(createRng(classicSeed));
+    }
+    this.triggeredNewsIds.clear();
+    this.activeNews = null;
+    this.newsImpactFlash = 0;
+  }
+
+  public setPlayMode(newMode: PlayMode): void {
+    if (this.playMode === newMode && this.mode === 'demo') return;
+    this.position = null;
+    this.postSell = null;
+    this.markers = [];
+    this.trades = [];
+    this.cashEquity = INITIAL_EQUITY;
+    this.currentEquity = INITIAL_EQUITY;
+    this.maxLeverageUsedInRound = 1;
+    this.mode = 'demo';
+    this.ui.onClearStickyCallouts();
+
+    this.prepareScenarioForMode(newMode);
+    this.market.reset(true, {
+      scenario: this.activeScenario,
+      seed: this.activeSeed,
+    });
+    this.chart.resetAxis();
+    this.emitHud();
+  }
+
+  public getPlayMode(): PlayMode {
+    return this.playMode;
+  }
+
+  public getActiveScenario(): HistoricalScenario | null {
+    return this.activeScenario;
+  }
+
+  public getActiveNews(): ActiveNewsState | null {
+    return this.activeNews;
+  }
+
+  public getCurrentLeverage(): LeverageTier {
+    return this.position?.leverage ?? 1;
+  }
+
+  public getLiquidationPrice(): number | null {
+    return this.position?.liquidationPrice ?? null;
   }
 
   public startLoop(): void {
@@ -128,8 +245,7 @@ export class HoldAllInGame {
   }
 
   /**
-   * Start a fresh live round.
-   * If fromDemoSeamless is true, keeps the existing candles on screen and immediately buys.
+   * Start a fresh live round in the current PlayMode.
    */
   public startNewRound(fromDemoSeamless = false): void {
     this.mode = 'playing';
@@ -140,15 +256,28 @@ export class HoldAllInGame {
     this.markers = [];
     this.trades = [];
     this.nextTradeId = 1;
+    this.maxLeverageUsedInRound = 1;
     this.roundPeakReturnPct = 0.08;
     this.bestSingleTradePct = 0.04;
     this.lastPeakCalloutMs = 0;
+    this.triggeredNewsIds.clear();
+    this.activeNews = null;
+    this.newsImpactFlash = 0;
     this.ui.onClearStickyCallouts();
 
     if (fromDemoSeamless) {
-      this.market.transitionDemoToLive();
+      // Keep the already-prepared scenario/seed from demo preview!
+      this.market.transitionDemoToLive({
+        scenario: this.activeScenario,
+        seed: this.activeSeed,
+      });
     } else {
-      this.market.reset(false);
+      // Pick fresh scenario for blind-box/classic, or deterministic today's seed for daily
+      this.prepareScenarioForMode(this.playMode);
+      this.market.reset(false, {
+        scenario: this.activeScenario,
+        seed: this.activeSeed,
+      });
       this.chart.resetAxis();
     }
 
@@ -169,7 +298,6 @@ export class HoldAllInGame {
     const price = this.market.getCurrentPrice();
     const drawdown = this.market.getRecentDrawdownPct(18);
 
-    // Clear post-sell escape tracking once re-entering
     this.postSell = null;
     this.ui.onClearStickyCallouts();
 
@@ -178,6 +306,12 @@ export class HoldAllInGame {
       buyProgress: this.market.candleProgress,
       buyPrice: price,
       buyEquity: this.cashEquity,
+      leverage: 1,
+      maxLeverageUsed: 1,
+      marginAnchorPrice: price,
+      marginAnchorEquity: this.cashEquity,
+      liquidationPrice: null,
+      liveEquity: this.cashEquity,
       peakPnl: 0,
       troughPnl: 0,
       entryDrawdownPct: drawdown,
@@ -192,11 +326,49 @@ export class HoldAllInGame {
       candleIndex: this.market.currentCandle.index,
       progress: this.market.candleProgress,
       price,
+      leverage: 1,
     });
 
     this.sound.playBuy();
     vibrate(12);
     this.emitHud();
+  }
+
+  /**
+   * Adjust live leverage tier (1x / 3x / 5x) while holding.
+   * Re-anchors isolated margin cleanly so equity is 100% continuous with zero jump!
+   */
+  public setLeverage(tier: LeverageTier): void {
+    if (this.mode !== 'playing' || !this.position) return;
+    const pos = this.position;
+    if (pos.leverage === tier) return;
+
+    const prevTier = pos.leverage;
+    const price = this.market.getCurrentPrice();
+
+    // Lock current continuous equity as the new margin anchor -> zero discontinuity
+    const safeEquity = Number.isFinite(pos.liveEquity) ? Math.max(0, pos.liveEquity) : 0;
+    pos.marginAnchorPrice = price;
+    pos.marginAnchorEquity = safeEquity;
+    pos.leverage = tier;
+    pos.liquidationPrice = tier > 1 ? price * (1 - 1 / tier) : null;
+
+    if (tier > pos.maxLeverageUsed) pos.maxLeverageUsed = tier;
+    if (tier > this.maxLeverageUsedInRound) this.maxLeverageUsedInRound = tier;
+
+    this.sound.playLeverageShift(tier, prevTier);
+    vibrate(tier === 5 ? [14, 16, 22] : tier === 3 ? 12 : 8);
+
+    this.emitHud();
+  }
+
+  /** Step leverage up or down (keyboard W/ArrowUp/Shift or S/ArrowDown) */
+  public stepLeverage(direction: 1 | -1): void {
+    if (!this.position) return;
+    const tiers: LeverageTier[] = [1, 3, 5];
+    const idx = tiers.indexOf(this.position.leverage);
+    const nextIdx = Math.max(0, Math.min(tiers.length - 1, idx + direction));
+    this.setLeverage(tiers[nextIdx]);
   }
 
   /** Called when the player releases the button / Space */
@@ -205,9 +377,9 @@ export class HoldAllInGame {
 
     const pos = this.position;
     const sellPrice = this.market.getCurrentPrice();
-    const returnPct = (sellPrice - pos.buyPrice) / pos.buyPrice;
-    const newEquity = Math.max(0, pos.buyEquity * (sellPrice / pos.buyPrice));
+    const newEquity = Number.isFinite(pos.liveEquity) ? Math.max(0, pos.liveEquity) : 0;
     const pnlAmount = newEquity - pos.buyEquity;
+    const returnPct = pos.buyEquity > 0 ? pnlAmount / pos.buyEquity : 0;
 
     this.cashEquity = newEquity;
     this.currentEquity = newEquity;
@@ -228,6 +400,7 @@ export class HoldAllInGame {
       maxSoldEarlyPct: 0,
       wasDipBuy: pos.entryDrawdownPct >= 0.13 && returnPct > 0.04,
       wasTopSell: false,
+      maxLeverage: pos.maxLeverageUsed,
     };
     this.trades.push(trade);
 
@@ -238,11 +411,11 @@ export class HoldAllInGame {
       price: sellPrice,
       returnPct,
       pnlAmount,
+      leverage: pos.maxLeverageUsed,
     });
 
     this.position = null;
 
-    // Begin post-sell escape/sold-early drama tracking
     this.postSell = {
       tradeId,
       sellIndex: this.market.currentCandle.index,
@@ -267,17 +440,16 @@ export class HoldAllInGame {
     this.sound.playSell(isProfit, returnPct);
     vibrate(isProfit ? [14, 24, 18] : 22);
 
-    // Big single-trade high callout (like Frame 9: `本局新高一笔 +68.0%`)
     if (returnPct >= 0.05 && returnPct > this.bestSingleTradePct) {
       this.bestSingleTradePct = returnPct;
       this.ui.onCallout({
-        eyebrow: '本局新高一笔',
+        eyebrow: pos.maxLeverageUsed > 1 ? `${pos.maxLeverageUsed}x 新高一笔` : '本局新高一笔',
         value: `+${(returnPct * 100).toFixed(1)}%`,
         variant: 'red',
         size: 'xl',
       });
       if (returnPct >= 0.18) {
-        this.ui.onAtmosphere('surge', Math.min(1, returnPct * 2));
+        this.ui.onAtmosphere('surge', Math.min(1, returnPct * 1.8));
       }
     } else if (returnPct >= 0.12) {
       this.ui.onCallout({
@@ -295,7 +467,6 @@ export class HoldAllInGame {
       });
     }
 
-    // Immediate "卖在最高点" hint if selling right near a parabolic peak (>+25% trade near high)
     const peakSinceBuy = this.getMaxPriceSince(pos.buyIndex);
     if (returnPct >= 0.22 && sellPrice >= peakSinceBuy * 0.965) {
       this.awardTopSell(trade);
@@ -328,31 +499,44 @@ export class HoldAllInGame {
     vibrate([15, 30, 25]);
   }
 
-  private update(dt: number, nowMs: number): void {
+  public update(dt: number, nowMs: number): void {
     if (this.isPaused) return;
+
+    if (this.newsImpactFlash > 0) {
+      this.newsImpactFlash = Math.max(0, this.newsImpactFlash - dt * 1.6);
+    }
 
     if (this.mode !== 'ended') {
       const step = this.market.step(dt);
       const price = step.price;
 
       if (this.mode === 'playing') {
+        this.updateBreakingNews(dt);
+
         if (this.position) {
-          this.updateHoldingState(price, step.prevPrice, nowMs);
+          const liquidated = this.updateHoldingState(price, step.prevPrice, nowMs);
+          if (liquidated) {
+            this.renderChart(dt, nowMs);
+            return;
+          }
         } else if (this.postSell) {
           this.updatePostSellState(price, nowMs);
         }
 
-        // Check bust condition
         if (this.currentEquity <= BUST_EQUITY_THRESHOLD) {
-          this.finishRound(true);
+          this.finishRound(true, false);
         } else if (step.roundComplete) {
-          this.finishRound(false);
+          this.finishRound(false, false);
         }
 
         this.emitHud();
       }
     }
 
+    this.renderChart(dt, nowMs);
+  }
+
+  private renderChart(dt: number, nowMs: number): void {
     this.chart.render(
       {
         candles: this.market.candles,
@@ -366,29 +550,97 @@ export class HoldAllInGame {
         initialEquity: INITIAL_EQUITY,
         mode: this.mode,
         nowMs,
+        newsImpactFlash: this.newsImpactFlash,
       },
       dt,
     );
   }
 
-  private updateHoldingState(price: number, prevPrice: number, nowMs: number): void {
+  private updateBreakingNews(dt: number): void {
+    // 1. Check if a scheduled news event should trigger now
+    if (!this.activeNews) {
+      const elapsed = this.market.roundCandlesElapsed;
+      for (const spec of this.newsQueue) {
+        if (!this.triggeredNewsIds.has(spec.id) && elapsed >= spec.triggerCandle) {
+          this.triggeredNewsIds.add(spec.id);
+          this.activeNews = {
+            spec,
+            phase: 'countdown',
+            countdownRemaining: NEWS_COUNTDOWN_SEC,
+            totalCountdown: NEWS_COUNTDOWN_SEC,
+            impactRemaining: NEWS_IMPACT_LINGER_SEC,
+          };
+          this.sound.playNewsAlert(spec.tagType);
+          vibrate(10);
+          break;
+        }
+      }
+      return;
+    }
+
+    // 2. Advance active news countdown / impact linger
+    if (this.activeNews.phase === 'countdown') {
+      this.activeNews.countdownRemaining = Math.max(0, this.activeNews.countdownRemaining - dt);
+      if (this.activeNews.countdownRemaining <= 0) {
+        const spec = this.activeNews.spec;
+        this.activeNews.phase = 'impact';
+        this.newsImpactFlash = 1;
+        this.market.injectNewsShock(spec);
+
+        // Drama on impact (especially for 30% anti-pattern twists!)
+        if (spec.isTwist && spec.twistCallout) {
+          const isUp = spec.impactDriftPerCandle >= 0;
+          this.ui.onTopBanner(spec.twistCallout, isUp ? 'red' : 'green');
+          this.ui.onAtmosphere(isUp ? 'surge' : 'crash', 0.8);
+          vibrate([12, 18, 16]);
+        } else {
+          const isUp = spec.impactDriftPerCandle >= 0;
+          this.ui.onAtmosphere(isUp ? 'surge' : 'crash', 0.65);
+        }
+      }
+    } else {
+      this.activeNews.impactRemaining = Math.max(0, this.activeNews.impactRemaining - dt);
+      if (this.activeNews.impactRemaining <= 0) {
+        this.activeNews = null;
+      }
+    }
+  }
+
+  /**
+   * Returns true if the position got liquidated this tick!
+   */
+  private updateHoldingState(price: number, prevPrice: number, nowMs: number): boolean {
     const pos = this.position!;
-    const liveEquity = Math.max(0, pos.buyEquity * (price / pos.buyPrice));
+
+    // Compute exact continuous isolated-margin leveraged equity
+    const deltaPct = pos.marginAnchorPrice > 0 ? (price - pos.marginAnchorPrice) / pos.marginAnchorPrice : 0;
+    const rawEquity = pos.marginAnchorEquity * (1 + deltaPct * pos.leverage);
+    const liveEquity = Number.isFinite(rawEquity) ? Math.max(0, rawEquity) : 0;
+
+    // Check strict liquidation trigger for 3x / 5x leverage
+    if (
+      pos.leverage > 1 &&
+      (liveEquity <= 0 || (pos.liquidationPrice !== null && price <= pos.liquidationPrice))
+    ) {
+      this.triggerLiquidation(price);
+      return true;
+    }
+
+    pos.liveEquity = liveEquity;
     this.currentEquity = liveEquity;
 
     const tradePnl = liveEquity - pos.buyEquity;
-    const tradeReturnPct = (price - pos.buyPrice) / pos.buyPrice;
+    const tradeReturnPct = pos.buyEquity > 0 ? tradePnl / pos.buyEquity : 0;
     const totalPnl = liveEquity - INITIAL_EQUITY;
     const totalReturnPct = totalPnl / INITIAL_EQUITY;
 
     if (tradePnl > pos.peakPnl) pos.peakPnl = tradePnl;
     if (tradePnl < pos.troughPnl) pos.troughPnl = tradePnl;
 
-    // Rhythmic restrained audio tick
     const stepDeltaPct = prevPrice > 0 ? (price - prevPrice) / prevPrice : 0;
-    this.sound.playHoldTick(tradeReturnPct, stepDeltaPct);
+    this.sound.playHoldTick(tradeReturnPct, stepDeltaPct, pos.leverage);
 
-    // 1. Profit / Loss RMB milestones (float near chart price like Frame 4-7)
+    // 1. Profit / Loss RMB milestones
     if (totalPnl > 0) {
       for (const m of PROFIT_MILESTONES) {
         if (totalPnl >= m && !pos.triggeredProfitMilestones.has(m)) {
@@ -415,11 +667,8 @@ export class HoldAllInGame {
       }
     }
 
-    // 2. Round-high total return celebration (`本局新高 +10.2%`, `+30.0%`)
-    if (
-      totalReturnPct >= this.roundPeakReturnPct + 0.06 &&
-      nowMs - this.lastPeakCalloutMs > 1100
-    ) {
+    // 2. Round-high total return celebration
+    if (totalReturnPct >= this.roundPeakReturnPct + 0.06 && nowMs - this.lastPeakCalloutMs > 1100) {
       this.roundPeakReturnPct = totalReturnPct;
       this.lastPeakCalloutMs = nowMs;
       this.ui.onCallout({
@@ -439,17 +688,69 @@ export class HoldAllInGame {
       vibrate([12, 20, 16]);
     }
 
-    if (
-      !pos.triggeredDeepVBadge &&
-      pos.troughPnl <= -pos.buyEquity * 0.065 &&
-      tradeReturnPct >= 0.05
-    ) {
+    if (!pos.triggeredDeepVBadge && pos.troughPnl <= -pos.buyEquity * 0.065 && tradeReturnPct >= 0.05) {
       pos.triggeredDeepVBadge = true;
       this.ui.onTopBanner('深V反杀', 'red');
       this.sound.playTopBadge();
       this.ui.onAtmosphere('surge', 0.75);
       vibrate([15, 25, 20]);
     }
+
+    return false;
+  }
+
+  /** Dramatic leveraged liquidation blow-up! */
+  private triggerLiquidation(price: number): void {
+    const pos = this.position!;
+    const liqPrice = pos.liquidationPrice ?? price;
+
+    this.cashEquity = 0;
+    this.currentEquity = 0;
+
+    this.trades.push({
+      id: this.nextTradeId++,
+      buyIndex: pos.buyIndex,
+      sellIndex: this.market.currentCandle.index,
+      buyPrice: pos.buyPrice,
+      sellPrice: liqPrice,
+      buyEquity: pos.buyEquity,
+      sellEquity: 0,
+      pnlAmount: -pos.buyEquity,
+      returnPct: -1,
+      maxEscapePct: 0,
+      maxDodgedAmount: 0,
+      maxSoldEarlyPct: 0,
+      wasDipBuy: false,
+      wasTopSell: false,
+      maxLeverage: pos.maxLeverageUsed,
+      wasLiquidated: true,
+    });
+
+    this.markers.push({
+      type: 'S',
+      candleIndex: this.market.currentCandle.index,
+      progress: this.market.candleProgress,
+      price: liqPrice,
+      returnPct: -1,
+      pnlAmount: -pos.buyEquity,
+      leverage: pos.leverage,
+      isLiquidation: true,
+    });
+
+    this.position = null;
+
+    this.sound.playLiquidation();
+    vibrate([45, 30, 65, 30, 100]);
+    this.ui.onAtmosphere('liquidation', 1.0);
+    this.ui.onTopBanner('💥 爆仓归零！', 'red');
+    this.ui.onCallout({
+      eyebrow: '强平爆仓 · 归零',
+      value: '¥0',
+      variant: 'red',
+      size: 'xl',
+    });
+
+    this.finishRound(true, true);
   }
 
   private updatePostSellState(price: number, nowMs: number): void {
@@ -475,14 +776,11 @@ export class HoldAllInGame {
       if (soldEarlyPct > trade.maxSoldEarlyPct) trade.maxSoldEarlyPct = soldEarlyPct;
     }
 
-    // --- ESCAPE TOP CLIMAX (逃顶连击 & 完美躲过) ---
     if (escapePct > 0.03) {
-      // Check「卖在最高点」badge when stock drops sharply right after sell
       if (!ps.topSellAwarded && trade && (escapePct >= 0.085 || (escapePct >= 0.055 && ps.returnPct >= 0.05))) {
         this.awardTopSell(trade);
       }
 
-      // Escalating tier popups: 超额达标 +5% / +10% / +20% / +30% / +40%
       ESCAPE_TIERS.forEach((tier, idx) => {
         if (escapePct >= tier && !ps.triggeredEscapeTiers.has(tier)) {
           ps.triggeredEscapeTiers.add(tier);
@@ -498,7 +796,6 @@ export class HoldAllInGame {
         }
       });
 
-      // Live escalating「完美躲过 ¥17,953」sticky hero counter
       if (
         dodgedAmount >= 3_000 &&
         (dodgedAmount >= ps.lastDodgedShown + 1_200 || (ps.lastDodgedShown === 0 && dodgedAmount >= 3_000)) &&
@@ -516,7 +813,6 @@ export class HoldAllInGame {
       }
     }
 
-    // --- SOLD TOO EARLY STING (卖飞暴击) ---
     if (soldEarlyPct >= 0.08) {
       SOLD_EARLY_TIERS.forEach((tier, idx) => {
         if (soldEarlyPct >= tier && !ps.triggeredSoldEarlyTiers.has(tier)) {
@@ -553,13 +849,14 @@ export class HoldAllInGame {
     }
   }
 
-  private finishRound(busted: boolean): void {
+  private finishRound(busted: boolean, liquidated: boolean): void {
     // Auto-close any open position cleanly at final price
     if (this.position) {
       const pos = this.position;
       const finalPrice = this.market.getCurrentPrice();
-      const returnPct = (finalPrice - pos.buyPrice) / pos.buyPrice;
-      const finalEquity = Math.max(0, pos.buyEquity * (finalPrice / pos.buyPrice));
+      const finalEquity = Number.isFinite(pos.liveEquity) ? Math.max(0, pos.liveEquity) : 0;
+      const pnlAmount = finalEquity - pos.buyEquity;
+      const returnPct = pos.buyEquity > 0 ? pnlAmount / pos.buyEquity : 0;
       this.cashEquity = finalEquity;
       this.currentEquity = finalEquity;
 
@@ -571,13 +868,14 @@ export class HoldAllInGame {
         sellPrice: finalPrice,
         buyEquity: pos.buyEquity,
         sellEquity: finalEquity,
-        pnlAmount: finalEquity - pos.buyEquity,
+        pnlAmount,
         returnPct,
         maxEscapePct: 0,
         maxDodgedAmount: 0,
         maxSoldEarlyPct: 0,
         wasDipBuy: pos.entryDrawdownPct >= 0.13 && returnPct > 0.04,
         wasTopSell: false,
+        maxLeverage: pos.maxLeverageUsed,
       });
 
       this.markers.push({
@@ -586,22 +884,51 @@ export class HoldAllInGame {
         progress: this.market.candleProgress,
         price: finalPrice,
         returnPct,
-        pnlAmount: finalEquity - pos.buyEquity,
+        pnlAmount,
+        leverage: pos.maxLeverageUsed,
       });
 
       this.position = null;
     }
 
     this.mode = 'ended';
-    const summary = this.buildRoundSummary(busted);
-    HoldAllInGame.saveHistory(summary);
-    this.sound.playRoundEnd(summary.totalPnl >= 0);
+    this.activeNews = null;
+
+    const posterData: PosterRoundData = {
+      candles: this.market.getRoundCandlesSnapshot(),
+      markers: this.markers.map((m) => ({ ...m })),
+      basePrice: this.market.basePrice,
+    };
+
+    const summary = this.buildRoundSummary(busted, liquidated);
+    const persistMeta = HoldAllInGame.saveHistory(summary);
+    summary.unlockedCount = persistMeta.unlockedCount;
+    summary.totalScenarios = HISTORICAL_SCENARIOS.length;
+    summary.isNewUnlock = persistMeta.isNewUnlock;
+
+    this.lastSummary = summary;
+    this.lastPosterData = posterData;
+
+    if (!liquidated) {
+      this.sound.playRoundEnd(summary.totalPnl >= 0);
+    }
     this.emitHud();
-    this.ui.onRoundEnded(summary);
+    this.ui.onRoundEnded(summary, posterData);
   }
 
-  private buildRoundSummary(busted: boolean): RoundSummary {
-    const finalEquity = Math.round(this.currentEquity);
+  private estimateBeatPct(totalReturnPct: number, liquidated: boolean): number {
+    if (liquidated) return 2;
+    if (totalReturnPct <= -0.8) return 4;
+    if (totalReturnPct < -0.4) return Math.round(8 + ((totalReturnPct + 0.8) / 0.4) * 14);
+    if (totalReturnPct < 0) return Math.round(22 + ((totalReturnPct + 0.4) / 0.4) * 26);
+    if (totalReturnPct < 0.25) return Math.round(50 + (totalReturnPct / 0.25) * 22);
+    if (totalReturnPct < 0.75) return Math.round(72 + ((totalReturnPct - 0.25) / 0.5) * 17);
+    if (totalReturnPct < 1.8) return Math.round(89 + ((totalReturnPct - 0.75) / 1.05) * 8);
+    return 99;
+  }
+
+  private buildRoundSummary(busted: boolean, liquidated: boolean): RoundSummary {
+    const finalEquity = liquidated ? 0 : Math.round(this.currentEquity);
     const totalPnl = finalEquity - INITIAL_EQUITY;
     const totalReturnPct = totalPnl / INITIAL_EQUITY;
     const tradeCount = this.trades.length;
@@ -628,6 +955,8 @@ export class HoldAllInGame {
 
     const { title, quote } = this.gradePersona({
       busted,
+      liquidated,
+      maxLeverageUsed: this.maxLeverageUsedInRound,
       tradeCount,
       totalReturnPct,
       winRate,
@@ -639,6 +968,12 @@ export class HoldAllInGame {
     return {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       timestamp: Date.now(),
+      playMode: this.playMode,
+      dailyDate: this.dailyDateKey ?? undefined,
+      scenarioId: this.activeScenario?.id,
+      scenarioTitle: this.activeScenario?.title,
+      scenarioComment: this.activeScenario?.sharpComment,
+      eraHint: this.activeScenario?.eraHint,
       finalEquity,
       initialEquity: INITIAL_EQUITY,
       totalReturnPct,
@@ -651,7 +986,10 @@ export class HoldAllInGame {
       maxDodgedAmount: Math.round(maxDodgedAmount),
       maxEscapePct,
       topSellCount,
+      maxLeverageUsed: this.maxLeverageUsedInRound,
       busted,
+      liquidated,
+      beatPct: this.estimateBeatPct(totalReturnPct, liquidated),
       personaTitle: title,
       personaQuote: quote,
     };
@@ -659,6 +997,8 @@ export class HoldAllInGame {
 
   private gradePersona(s: {
     busted: boolean;
+    liquidated: boolean;
+    maxLeverageUsed: LeverageTier;
     tradeCount: number;
     totalReturnPct: number;
     winRate: number;
@@ -666,9 +1006,26 @@ export class HoldAllInGame {
     maxEscapePct: number;
     topSellCount: number;
   }): { title: string; quote: string } {
+    if (s.liquidated) {
+      if (s.maxLeverageUsed === 5) {
+        return s.tradeCount <= 1
+          ? {
+              title: '五倍杠杆慈善家',
+              quote: '五倍拉满，秒捐十万。交易所今晚给你留了贵宾席。',
+            }
+          : {
+              title: '合约战神（阵亡）',
+              quote: '前几笔操作如神，最后一波五倍杠杆把江山全送了回去。',
+            };
+      }
+      return {
+        title: '天台 VIP',
+        quote: '三倍杠杆穿仓直达天台，风有点大，但下次一定翻本。',
+      };
+    }
     if (s.busted) {
       return {
-        title: '天台VIP',
+        title: '天台 VIP',
         quote: '风有点大，但下次满仓一定能翻本。',
       };
     }
@@ -676,6 +1033,12 @@ export class HoldAllInGame {
       return {
         title: '空仓看戏大师',
         quote: '只要我不出手，庄家就永远割不到我。',
+      };
+    }
+    if (s.totalReturnPct >= 1.5 && s.maxLeverageUsed >= 3) {
+      return {
+        title: '杠杆修罗',
+        quote: '在强平线边缘刀尖舔血，把高倍杠杆玩成了印钞机。',
       };
     }
     if (s.totalReturnPct >= 1.2) {
@@ -726,20 +1089,43 @@ export class HoldAllInGame {
     };
   }
 
+  private getClueLabel(): string {
+    if (this.playMode === 'daily') {
+      const dateStr = this.dailyDateKey ?? getTodayDateKey();
+      const shortEra = this.activeScenario
+        ? this.activeScenario.eraHint.replace(/^神秘标的\s*·\s*/, '')
+        : '';
+      return shortEra ? `#${dateStr} · ${shortEra}` : `每日挑战 #${dateStr}`;
+    }
+    if (this.playMode === 'history') {
+      return this.activeScenario?.eraHint ?? '神秘历史盲盒';
+    }
+    return '经典妖股剧本';
+  }
+
   private emitHud(): void {
     const holdingProfit = this.position
-      ? this.market.getCurrentPrice() >= this.position.buyPrice
+      ? this.position.liveEquity >= this.position.buyEquity
       : this.currentEquity >= INITIAL_EQUITY;
+
+    const today = getTodayDateKey();
+    const store = HoldAllInGame.loadHistory();
+    const dailyCompletedToday = Boolean(store.dailyRecords[today]?.completed);
 
     this.ui.onHudUpdate({
       mode: this.mode,
+      playMode: this.playMode,
       equity: this.currentEquity,
       initialEquity: INITIAL_EQUITY,
       holding: this.position !== null,
       holdingProfit,
+      leverage: this.position?.leverage ?? 1,
       tradeCount: this.trades.length,
       remainingSec: this.market.getRemainingSeconds(),
       progress: this.market.getRoundProgress(),
+      clueLabel: this.getClueLabel(),
+      dailyCompletedToday,
+      activeNews: this.activeNews,
     });
   }
 
@@ -747,33 +1133,70 @@ export class HoldAllInGame {
     try {
       const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
       if (!raw) {
-        return { bestEquity: INITIAL_EQUITY, totalRounds: 0, records: [] };
+        return {
+          bestEquity: INITIAL_EQUITY,
+          totalRounds: 0,
+          records: [],
+          unlockedScenarioIds: [],
+          dailyRecords: {},
+        };
       }
-      const parsed = JSON.parse(raw) as HistoryStore;
+      const parsed = JSON.parse(raw) as Partial<HistoryStore>;
       return {
         bestEquity: typeof parsed.bestEquity === 'number' ? parsed.bestEquity : INITIAL_EQUITY,
         totalRounds: typeof parsed.totalRounds === 'number' ? parsed.totalRounds : 0,
         records: Array.isArray(parsed.records) ? parsed.records : [],
+        unlockedScenarioIds: Array.isArray(parsed.unlockedScenarioIds) ? parsed.unlockedScenarioIds : [],
+        dailyRecords:
+          parsed.dailyRecords && typeof parsed.dailyRecords === 'object' ? parsed.dailyRecords : {},
       };
     } catch {
-      return { bestEquity: INITIAL_EQUITY, totalRounds: 0, records: [] };
+      return {
+        bestEquity: INITIAL_EQUITY,
+        totalRounds: 0,
+        records: [],
+        unlockedScenarioIds: [],
+        dailyRecords: {},
+      };
     }
   }
 
-  public static saveHistory(summary: RoundSummary): void {
+  public static saveHistory(summary: RoundSummary): { unlockedCount: number; isNewUnlock: boolean } {
     try {
       const store = HoldAllInGame.loadHistory();
       store.totalRounds += 1;
       if (summary.finalEquity > store.bestEquity) {
         store.bestEquity = summary.finalEquity;
       }
+
+      let isNewUnlock = false;
+      if (summary.scenarioId && !store.unlockedScenarioIds.includes(summary.scenarioId)) {
+        store.unlockedScenarioIds.push(summary.scenarioId);
+        isNewUnlock = true;
+      }
+
+      if (summary.playMode === 'daily' && summary.dailyDate) {
+        const prev: DailyRecord | undefined = store.dailyRecords[summary.dailyDate];
+        store.dailyRecords[summary.dailyDate] = {
+          date: summary.dailyDate,
+          completed: true,
+          bestEquity: prev ? Math.max(prev.bestEquity, summary.finalEquity) : summary.finalEquity,
+          bestReturnPct: prev
+            ? Math.max(prev.bestReturnPct, summary.totalReturnPct)
+            : summary.totalReturnPct,
+          attempts: (prev?.attempts ?? 0) + 1,
+          scenarioId: summary.scenarioId ?? prev?.scenarioId ?? '',
+        };
+      }
+
       store.records.unshift(summary);
       if (store.records.length > 30) {
         store.records = store.records.slice(0, 30);
       }
       localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(store));
+      return { unlockedCount: store.unlockedScenarioIds.length, isNewUnlock };
     } catch {
-      // ignore storage quota errors
+      return { unlockedCount: 0, isNewUnlock: false };
     }
   }
 

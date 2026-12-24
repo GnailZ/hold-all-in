@@ -1,11 +1,15 @@
+import type { LeverageTier, NewsTagType } from './types';
+
 /**
- * Zero-dependency Web Audio API synthesizer for《满仓拿住！》
- * Tactile, restrained financial terminal audio feedback.
+ * Zero-dependency Web Audio API synthesizer for《满仓拿住！》v2
+ * Tactile financial terminal audio: trade clicks, leverage power-ups,
+ * breaking news telegraph chime, high-leverage heartbeat, and liquidation shatter.
  */
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private muted = false;
   private lastTickTime = 0;
+  private lastHeartbeatTime = 0;
 
   constructor() {
     try {
@@ -41,7 +45,9 @@ export class SoundEngine {
   public unlock(): void {
     if (this.muted) return;
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return;
       this.ctx = new AudioCtx();
     }
@@ -89,6 +95,37 @@ export class SoundEngine {
     osc.stop(now + duration + 0.02);
   }
 
+  private playNoiseBurst(duration: number, volume: number, delay = 0): void {
+    const ctx = this.getReadyCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime + delay;
+    const sampleCount = Math.max(1, Math.floor(ctx.sampleRate * duration));
+    const buffer = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < sampleCount; i++) {
+      data[i] = (Math.random() * 2 - 1) * (1 - i / sampleCount);
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1400, now);
+    filter.Q.setValueAtTime(0.9, now);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(volume, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+
+    src.start(now);
+    src.stop(now + duration + 0.02);
+  }
+
   public playSoftClick(): void {
     this.playTone(540, 0.045, 'triangle', 0.05, 0, 680);
   }
@@ -100,26 +137,73 @@ export class SoundEngine {
     this.playTone(420, 0.055, 'sine', 0.08, 0.01, 560);
   }
 
-  /** Restrained rhythmic price-movement pulse while holding */
-  public playHoldTick(returnPct: number, stepDeltaPct: number): void {
+  /** Breaking financial news telegraph double-tone alert */
+  public playNewsAlert(tagType: NewsTagType): void {
+    if (tagType === 'bear') {
+      this.playTone(920, 0.065, 'square', 0.045, 0);
+      this.playTone(690, 0.09, 'square', 0.045, 0.085);
+    } else if (tagType === 'bull' || tagType === 'flash') {
+      this.playTone(880, 0.06, 'triangle', 0.07, 0);
+      this.playTone(1174.66, 0.1, 'sine', 0.075, 0.075);
+    } else {
+      // rumor
+      this.playTone(740, 0.055, 'triangle', 0.06, 0);
+      this.playTone(830, 0.08, 'triangle', 0.06, 0.075);
+    }
+  }
+
+  /** Crisp ascending/descending shift when swiping between 1x / 3x / 5x */
+  public playLeverageShift(newTier: LeverageTier, prevTier: LeverageTier): void {
+    const up = newTier > prevTier;
+    if (newTier === 5) {
+      this.playTone(440, 0.08, 'sawtooth', 0.055, 0, 880);
+      this.playTone(880, 0.13, 'triangle', 0.075, 0.045, 1180);
+    } else if (newTier === 3) {
+      if (up) {
+        this.playTone(340, 0.07, 'triangle', 0.07, 0, 620);
+        this.playTone(620, 0.09, 'sine', 0.065, 0.04);
+      } else {
+        this.playTone(620, 0.07, 'triangle', 0.055, 0, 440);
+      }
+    } else {
+      this.playTone(420, 0.07, 'sine', 0.05, 0, 280);
+    }
+  }
+
+  /** Restrained rhythmic price-movement pulse + high-leverage heartbeat */
+  public playHoldTick(returnPct: number, stepDeltaPct: number, leverage: LeverageTier = 1): void {
     const ctx = this.getReadyCtx();
     if (!ctx) return;
     const nowMs = performance.now();
-    if (nowMs - this.lastTickTime < 145) return;
+
+    // Heartbeat thump at 3x / 5x leverage
+    if (leverage >= 3) {
+      const hbInterval = leverage === 5 ? 340 : 540;
+      if (nowMs - this.lastHeartbeatTime >= hbInterval) {
+        this.lastHeartbeatTime = nowMs;
+        const baseVol = leverage === 5 ? 0.085 : 0.055;
+        this.playTone(leverage === 5 ? 74 : 62, 0.08, 'sine', baseVol, 0, 40);
+        this.playTone(leverage === 5 ? 92 : 76, 0.065, 'sine', baseVol * 0.72, 0.095, 48);
+      }
+    }
+
+    const minGap = leverage === 5 ? 105 : leverage === 3 ? 125 : 145;
+    if (nowMs - this.lastTickTime < minGap) return;
     this.lastTickTime = nowMs;
 
     const absStep = Math.abs(stepDeltaPct);
     if (absStep < 0.0035) return;
 
     const isUp = stepDeltaPct >= 0;
-    const clampedRet = Math.max(-0.5, Math.min(1.2, returnPct));
-    // Pitch rises gently with overall profit
-    const baseFreq = isUp ? 360 + Math.max(0, clampedRet) * 340 : 230 + Math.min(0, clampedRet) * 90;
-    const vol = Math.min(0.055, 0.02 + absStep * 1.4);
+    const clampedRet = Math.max(-0.5, Math.min(1.5, returnPct));
+    const levPitch = leverage === 5 ? 1.18 : leverage === 3 ? 1.08 : 1;
+    const baseFreq =
+      (isUp ? 360 + Math.max(0, clampedRet) * 320 : 230 + Math.min(0, clampedRet) * 90) * levPitch;
+    const vol = Math.min(0.06, 0.02 + absStep * 1.45);
 
     this.playTone(
-      Math.max(140, Math.min(980, baseFreq)),
-      0.048,
+      Math.max(140, Math.min(1100, baseFreq)),
+      0.046,
       isUp ? 'sine' : 'triangle',
       vol,
       0,
@@ -143,9 +227,18 @@ export class SoundEngine {
     }
   }
 
+  /** Dramatic liquidation alarm + glass shatter + sub-bass drop */
+  public playLiquidation(): void {
+    this.playTone(780, 0.14, 'sawtooth', 0.095, 0, 180);
+    this.playTone(520, 0.18, 'square', 0.08, 0.07, 110);
+    this.playTone(150, 0.45, 'sawtooth', 0.13, 0.05, 36);
+    this.playNoiseBurst(0.28, 0.12, 0.03);
+    this.playNoiseBurst(0.18, 0.08, 0.14);
+  }
+
   /** Escalating chord fanfare for 逃顶 / 超额达标 tiers (0..4) */
   public playEscapeTier(tierIndex: number): void {
-    const semitoneShift = Math.pow(2, Math.min(tierIndex, 5) * 2 / 12);
+    const semitoneShift = Math.pow(2, (Math.min(tierIndex, 5) * 2) / 12);
     const root = 523.25 * semitoneShift;
     this.playTone(root, 0.13, 'triangle', 0.09, 0);
     this.playTone(root * 1.25, 0.16, 'sine', 0.09, 0.04);
