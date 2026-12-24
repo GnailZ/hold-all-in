@@ -6,6 +6,7 @@ import {
   createRng,
   generateClassicNewsEvents,
   getDailyChallengeSpec,
+  getScenarioById,
   getTodayDateKey,
   pickBlindBoxScenario,
 } from './scenarios';
@@ -19,10 +20,13 @@ import type {
   HistoryStore,
   LeverageTier,
   NewsEventSpec,
+  OvernightGapMarker,
+  PendingSellOrder,
   PlayMode,
   PosterRoundData,
   PostSellTracker,
   RoundSummary,
+  SellOrderMode,
   TradeMarker,
 } from './types';
 
@@ -40,6 +44,17 @@ export interface HudSnapshot {
   clueLabel: string;
   dailyCompletedToday: boolean;
   activeNews: ActiveNewsState | null;
+  // v3 real-market HUD fields
+  currentDay: number;
+  totalDays: number;
+  preCloseWarningSec: number | null;
+  overnightPauseRemaining: number;
+  lockRemaining: number;
+  lockTotal: number;
+  sellQueued: boolean;
+  pendingSell: PendingSellOrder | null;
+  totalFrictionCost: number;
+  totalSlippageCost: number;
 }
 
 export interface GameUICallbacks {
@@ -53,6 +68,7 @@ export interface GameUICallbacks {
     stickyKey?: string;
   }) => void;
   onClearStickyCallouts: () => void;
+  onClearAllOverlays?: () => void;
   onAtmosphere: (kind: 'surge' | 'escape' | 'crash' | 'dip' | 'liquidation', intensity: number) => void;
   onRoundEnded: (summary: RoundSummary, posterData: PosterRoundData) => void;
 }
@@ -60,7 +76,13 @@ export interface GameUICallbacks {
 const HISTORY_STORAGE_KEY = 'hold_all_in_history_v1';
 const INITIAL_EQUITY = 100_000;
 const BUST_EQUITY_THRESHOLD = 1_500;
-const NEWS_COUNTDOWN_SEC = 1.5;
+
+// v3 Real-Market Friction & Execution Constants
+export const BUY_FRICTION_RATE = 0.001; // 0.10% spread + commission
+export const SELL_FRICTION_RATE = 0.0015; // 0.15% commission + stamp tax
+export const LOCK_DURATION_SEC = 0.9; // lightweight T+1 cooldown
+const MAINTENANCE_MARGIN_FACTOR = 0.9; // 10% exchange maintenance margin (3x -> -30%, 5x -> -18%)
+
 const NEWS_IMPACT_LINGER_SEC = 1.45;
 const PROFIT_MILESTONES = [5_000, 10_000, 20_000, 30_000, 50_000, 80_000, 120_000, 200_000, 350_000];
 const LOSS_MILESTONES = [5_000, 10_000, 20_000, 30_000, 50_000];
@@ -113,6 +135,21 @@ export class HoldAllInGame {
   private nextTradeId = 1;
   private maxLeverageUsedInRound: LeverageTier = 1;
 
+  // v3 Reality-Drag & Event Tracking
+  private totalFrictionCost = 0;
+  private totalSlippageCost = 0;
+  private nextBrokerRoastTrade = 8;
+  private overnightTradesCount = 0;
+  private overnightNetPnl = 0;
+  private overnightBestGapPct = 0;
+  private overnightWorstGapPct = 0;
+  private overnightLiquidated = false;
+  private pinbarLiquidated = false;
+  private limitDownTrapCount = 0;
+  private knifeCatchLossCount = 0;
+  private liquidationWatchTimer = 0;
+  private pendingPinbarRoastShown = false;
+
   // High-water tracking
   private roundPeakReturnPct = 0.08;
   private bestSingleTradePct = 0.04;
@@ -132,16 +169,16 @@ export class HoldAllInGame {
     this.sound = new SoundEngine();
     this.chart = new KLineChart(canvas);
 
-    // Prepare initial blind-box scenario for demo preview
     this.prepareScenarioForMode('history');
     this.market = new MonsterMarket(true, {
       scenario: this.activeScenario,
       seed: this.activeSeed,
+      newsEvents: this.newsQueue,
     });
     this.emitHud();
   }
 
-  private prepareScenarioForMode(playMode: PlayMode): void {
+  private prepareScenarioForMode(playMode: PlayMode, forcedScenarioId?: string): void {
     this.playMode = playMode;
     if (playMode === 'daily') {
       const daily = getDailyChallengeSpec(getTodayDateKey());
@@ -151,7 +188,8 @@ export class HoldAllInGame {
       this.newsQueue = daily.scenario.newsEvents.map((n) => ({ ...n }));
     } else if (playMode === 'history') {
       const store = HoldAllInGame.loadHistory();
-      const picked = pickBlindBoxScenario(store.unlockedScenarioIds, this.lastScenarioId);
+      const forced = forcedScenarioId ? getScenarioById(forcedScenarioId) : undefined;
+      const picked = forced ?? pickBlindBoxScenario(store.unlockedScenarioIds, this.lastScenarioId);
       this.dailyDateKey = null;
       this.activeSeed = null;
       this.activeScenario = picked;
@@ -171,23 +209,68 @@ export class HoldAllInGame {
 
   public setPlayMode(newMode: PlayMode): void {
     if (this.playMode === newMode && this.mode === 'demo') return;
-    this.position = null;
-    this.postSell = null;
-    this.markers = [];
-    this.trades = [];
-    this.cashEquity = INITIAL_EQUITY;
-    this.currentEquity = INITIAL_EQUITY;
-    this.maxLeverageUsedInRound = 1;
+    this.resetRoundCounters();
     this.mode = 'demo';
+    this.ui.onClearAllOverlays?.();
     this.ui.onClearStickyCallouts();
 
     this.prepareScenarioForMode(newMode);
     this.market.reset(true, {
       scenario: this.activeScenario,
       seed: this.activeSeed,
+      newsEvents: this.newsQueue,
     });
     this.chart.resetAxis();
     this.emitHud();
+  }
+
+  /** Used by verification / replay tools to load a specific historical scenario cleanly */
+  public selectScenarioForTesting(scenarioId: string): boolean {
+    const sc = getScenarioById(scenarioId);
+    if (!sc) return false;
+    this.resetRoundCounters();
+    this.mode = 'playing';
+    this.ui.onClearAllOverlays?.();
+    this.ui.onClearStickyCallouts();
+    this.prepareScenarioForMode('history', scenarioId);
+    this.market.reset(false, {
+      scenario: this.activeScenario,
+      seed: sc.baseSeed,
+      newsEvents: this.newsQueue,
+    });
+    this.chart.resetAxis();
+    this.emitHud();
+    return true;
+  }
+
+  private resetRoundCounters(): void {
+    this.position = null;
+    this.postSell = null;
+    this.markers = [];
+    this.trades = [];
+    this.nextTradeId = 1;
+    this.cashEquity = INITIAL_EQUITY;
+    this.currentEquity = INITIAL_EQUITY;
+    this.maxLeverageUsedInRound = 1;
+    this.totalFrictionCost = 0;
+    this.totalSlippageCost = 0;
+    this.nextBrokerRoastTrade = 8;
+    this.overnightTradesCount = 0;
+    this.overnightNetPnl = 0;
+    this.overnightBestGapPct = 0;
+    this.overnightWorstGapPct = 0;
+    this.overnightLiquidated = false;
+    this.pinbarLiquidated = false;
+    this.limitDownTrapCount = 0;
+    this.knifeCatchLossCount = 0;
+    this.liquidationWatchTimer = 0;
+    this.pendingPinbarRoastShown = false;
+    this.roundPeakReturnPct = 0.08;
+    this.bestSingleTradePct = 0.04;
+    this.lastPeakCalloutMs = 0;
+    this.triggeredNewsIds.clear();
+    this.activeNews = null;
+    this.newsImpactFlash = 0;
   }
 
   public getPlayMode(): PlayMode {
@@ -208,6 +291,30 @@ export class HoldAllInGame {
 
   public getLiquidationPrice(): number | null {
     return this.position?.liquidationPrice ?? null;
+  }
+
+  public getPositionSnapshot(): ActivePosition | null {
+    return this.position;
+  }
+
+  public getRealityStats(): {
+    totalFrictionCost: number;
+    totalSlippageCost: number;
+    tradeCount: number;
+    equity: number;
+    limitDownTrapCount: number;
+    overnightTradesCount: number;
+    overnightNetPnl: number;
+  } {
+    return {
+      totalFrictionCost: this.totalFrictionCost,
+      totalSlippageCost: this.totalSlippageCost,
+      tradeCount: this.trades.length,
+      equity: this.currentEquity,
+      limitDownTrapCount: this.limitDownTrapCount,
+      overnightTradesCount: this.overnightTradesCount,
+      overnightNetPnl: this.overnightNetPnl,
+    };
   }
 
   public startLoop(): void {
@@ -244,39 +351,31 @@ export class HoldAllInGame {
     return this.position !== null;
   }
 
+  public isActiveFingerHoldAllowed(): boolean {
+    return this.position !== null && !this.position.sellQueued && this.position.pendingSell === null;
+  }
+
   /**
    * Start a fresh live round in the current PlayMode.
    */
   public startNewRound(fromDemoSeamless = false): void {
+    this.resetRoundCounters();
     this.mode = 'playing';
-    this.cashEquity = INITIAL_EQUITY;
-    this.currentEquity = INITIAL_EQUITY;
-    this.position = null;
-    this.postSell = null;
-    this.markers = [];
-    this.trades = [];
-    this.nextTradeId = 1;
-    this.maxLeverageUsedInRound = 1;
-    this.roundPeakReturnPct = 0.08;
-    this.bestSingleTradePct = 0.04;
-    this.lastPeakCalloutMs = 0;
-    this.triggeredNewsIds.clear();
-    this.activeNews = null;
-    this.newsImpactFlash = 0;
+    this.ui.onClearAllOverlays?.();
     this.ui.onClearStickyCallouts();
 
     if (fromDemoSeamless) {
-      // Keep the already-prepared scenario/seed from demo preview!
       this.market.transitionDemoToLive({
         scenario: this.activeScenario,
         seed: this.activeSeed,
+        newsEvents: this.newsQueue,
       });
     } else {
-      // Pick fresh scenario for blind-box/classic, or deterministic today's seed for daily
       this.prepareScenarioForMode(this.playMode);
       this.market.reset(false, {
         scenario: this.activeScenario,
         seed: this.activeSeed,
+        newsEvents: this.newsQueue,
       });
       this.chart.resetAxis();
     }
@@ -284,19 +383,39 @@ export class HoldAllInGame {
     this.emitHud();
   }
 
+  private computePositionEquity(pos: ActivePosition, price: number): number {
+    const deltaPct =
+      pos.marginAnchorPrice > 0 ? (price - pos.marginAnchorPrice) / pos.marginAnchorPrice : 0;
+    const rawEquity = pos.marginAnchorEquity * (1 + deltaPct * pos.leverage);
+    return Number.isFinite(rawEquity) ? Math.max(0, rawEquity) : 0;
+  }
+
+  private isPositionLiquidated(pos: ActivePosition, price: number, liveEquity: number): boolean {
+    if (pos.leverage <= 1) return false;
+    if (liveEquity <= 0) return true;
+    if (pos.liquidationPrice !== null && price <= pos.liquidationPrice) return true;
+    return false;
+  }
+
   /** Called when the player presses and holds the action button / Space */
   public pressHold(): void {
     this.sound.unlock();
-    if (this.mode === 'ended') return;
+    if (this.mode === 'ended' || this.liquidationWatchTimer > 0) return;
 
     if (this.mode === 'demo') {
       this.startNewRound(true);
     }
 
+    // Cannot enter during overnight halt or while a position / queued sell / matching order is active
+    if (this.market.overnightPauseRemaining > 0) return;
     if (this.position !== null) return;
 
     const price = this.market.getCurrentPrice();
     const drawdown = this.market.getRecentDrawdownPct(18);
+    const buyFee = this.cashEquity * BUY_FRICTION_RATE;
+    const netInvested = Math.max(0, this.cashEquity - buyFee);
+    this.totalFrictionCost += buyFee;
+    this.currentEquity = netInvested;
 
     this.postSell = null;
     this.ui.onClearStickyCallouts();
@@ -306,15 +425,21 @@ export class HoldAllInGame {
       buyProgress: this.market.candleProgress,
       buyPrice: price,
       buyEquity: this.cashEquity,
+      buyFee,
       leverage: 1,
       maxLeverageUsed: 1,
       marginAnchorPrice: price,
-      marginAnchorEquity: this.cashEquity,
+      marginAnchorEquity: netInvested,
       liquidationPrice: null,
-      liveEquity: this.cashEquity,
-      peakPnl: 0,
-      troughPnl: 0,
+      liveEquity: netInvested,
+      peakPnl: -buyFee,
+      troughPnl: -buyFee,
       entryDrawdownPct: drawdown,
+      lockRemaining: LOCK_DURATION_SEC,
+      sellQueued: false,
+      pendingSell: null,
+      boughtInFakeout: this.market.getActiveFakeoutPhase() === 'lure',
+      triggeredFakeoutRoast: false,
       triggeredProfitMilestones: new Set(),
       triggeredLossMilestones: new Set(),
       triggeredDipBadge: false,
@@ -335,23 +460,24 @@ export class HoldAllInGame {
   }
 
   /**
-   * Adjust live leverage tier (1x / 3x / 5x) while holding.
+   * Adjust live leverage tier (1x / 3x / 5x) while actively holding (not queued/matching).
    * Re-anchors isolated margin cleanly so equity is 100% continuous with zero jump!
    */
   public setLeverage(tier: LeverageTier): void {
     if (this.mode !== 'playing' || !this.position) return;
+    if (this.market.overnightPauseRemaining > 0) return;
     const pos = this.position;
+    if (pos.sellQueued || pos.pendingSell) return;
     if (pos.leverage === tier) return;
 
     const prevTier = pos.leverage;
     const price = this.market.getCurrentPrice();
 
-    // Lock current continuous equity as the new margin anchor -> zero discontinuity
     const safeEquity = Number.isFinite(pos.liveEquity) ? Math.max(0, pos.liveEquity) : 0;
     pos.marginAnchorPrice = price;
     pos.marginAnchorEquity = safeEquity;
     pos.leverage = tier;
-    pos.liquidationPrice = tier > 1 ? price * (1 - 1 / tier) : null;
+    pos.liquidationPrice = tier > 1 ? price * (1 - MAINTENANCE_MARGIN_FACTOR / tier) : null;
 
     if (tier > pos.maxLeverageUsed) pos.maxLeverageUsed = tier;
     if (tier > this.maxLeverageUsedInRound) this.maxLeverageUsedInRound = tier;
@@ -364,7 +490,7 @@ export class HoldAllInGame {
 
   /** Step leverage up or down (keyboard W/ArrowUp/Shift or S/ArrowDown) */
   public stepLeverage(direction: 1 | -1): void {
-    if (!this.position) return;
+    if (!this.isActiveFingerHoldAllowed() || !this.position) return;
     const tiers: LeverageTier[] = [1, 3, 5];
     const idx = tiers.indexOf(this.position.leverage);
     const nextIdx = Math.max(0, Math.min(tiers.length - 1, idx + direction));
@@ -374,12 +500,94 @@ export class HoldAllInGame {
   /** Called when the player releases the button / Space */
   public releaseHold(): void {
     if (this.mode !== 'playing' || !this.position) return;
-
     const pos = this.position;
+    if (pos.pendingSell) return;
+
+    // Lightweight T+1 0.9s lock: never drop the sell command! Queue it automatically.
+    if (pos.lockRemaining > 0) {
+      if (!pos.sellQueued) {
+        pos.sellQueued = true;
+        this.sound.playSoftClick();
+        vibrate(8);
+        this.emitHud();
+      }
+      return;
+    }
+
+    this.beginSellMatching();
+  }
+
+  /** Transition from active hold (or completed lock queue) into realistic sell matching / limit-down queue */
+  private beginSellMatching(): void {
+    const pos = this.position;
+    if (!pos || pos.pendingSell) return;
+
+    const triggerPrice = this.market.getCurrentPrice();
+    const triggerEquity = this.computePositionEquity(pos, triggerPrice);
+    pos.liveEquity = triggerEquity;
+
+    const drop15s = this.market.getRecentDropPct(1.5);
+    const r = this.market.nextRandom();
+
+    let mode: SellOrderMode;
+    let duration: number;
+
+    if (this.market.isLimitDownPanic()) {
+      mode = 'limit_down';
+      duration = 0.85 + r * 0.5; // 0.85s ~ 1.35s
+      this.limitDownTrapCount += 1;
+      this.sound.playLimitDownQueue();
+      this.ui.onTopBanner('⚠ 跌停封死 · 排队卖出中...', 'red');
+      this.ui.onAtmosphere('crash', 0.72);
+      vibrate([20, 25, 20]);
+    } else if (drop15s > 0.035) {
+      mode = 'waterfall';
+      duration = 0.38 + r * 0.32; // 0.38s ~ 0.70s
+      this.sound.playSoftClick();
+    } else {
+      mode = 'normal';
+      duration = 0.18 + r * 0.1; // 0.18s ~ 0.28s
+      this.sound.playSoftClick();
+    }
+
+    pos.pendingSell = {
+      mode,
+      remaining: duration,
+      totalDuration: duration,
+      triggerPrice,
+      triggerEquity,
+    };
+    this.emitHud();
+  }
+
+  /** Executes the pending sell order at the live market price upon matching completion */
+  private executePendingSell(): void {
+    const pos = this.position;
+    if (!pos || !pos.pendingSell) return;
+
+    const order = pos.pendingSell;
     const sellPrice = this.market.getCurrentPrice();
-    const newEquity = Number.isFinite(pos.liveEquity) ? Math.max(0, pos.liveEquity) : 0;
+    const grossExecEquity = this.computePositionEquity(pos, sellPrice);
+
+    // Slippage calculation (price & yuan impact during matching / waterfall / limit-down queue)
+    const slippagePct =
+      order.triggerPrice > 0
+        ? Math.max(0, (order.triggerPrice - sellPrice) / order.triggerPrice)
+        : 0;
+    const slippageCost = Math.max(0, order.triggerEquity - grossExecEquity);
+    this.totalSlippageCost += slippageCost;
+
+    // Sell commission + stamp tax (0.15%)
+    const sellFee = grossExecEquity * SELL_FRICTION_RATE;
+    this.totalFrictionCost += sellFee;
+
+    const newEquity = Math.max(0, grossExecEquity - sellFee);
     const pnlAmount = newEquity - pos.buyEquity;
     const returnPct = pos.buyEquity > 0 ? pnlAmount / pos.buyEquity : 0;
+
+    if (pos.entryDrawdownPct >= 0.08 && pnlAmount < 0) {
+      this.knifeCatchLossCount += 1;
+    }
 
     this.cashEquity = newEquity;
     this.currentEquity = newEquity;
@@ -395,6 +603,10 @@ export class HoldAllInGame {
       sellEquity: newEquity,
       pnlAmount,
       returnPct,
+      frictionCost: pos.buyFee + sellFee,
+      slippageCost,
+      slippagePct,
+      sellMode: order.mode,
       maxEscapePct: 0,
       maxDodgedAmount: 0,
       maxSoldEarlyPct: 0,
@@ -439,6 +651,38 @@ export class HoldAllInGame {
     const isProfit = pnlAmount >= 0;
     this.sound.playSell(isProfit, returnPct);
     vibrate(isProfit ? [14, 24, 18] : 22);
+
+    // Slippage & limit-down execution callouts
+    if (order.mode === 'limit_down') {
+      const slipTxt =
+        slippagePct >= 0.001
+          ? `跌停撬板成交！滑点 -${(slippagePct * 100).toFixed(1)}%`
+          : '跌停撬板成交！';
+      this.ui.onTopBanner(slipTxt, 'green');
+      this.chart.pushInlineFloat(slipTxt, 'green', sellPrice);
+    } else if (slippagePct > 0.005) {
+      const slipTxt = `滑点 -${(slippagePct * 100).toFixed(1)}%`;
+      this.chart.pushInlineFloat(slipTxt, 'green', sellPrice);
+      if (slippagePct >= 0.015) {
+        this.ui.onCallout({
+          eyebrow: '瀑布滑点',
+          value: `-${(slippagePct * 100).toFixed(1)}%`,
+          variant: 'green',
+          size: 'md',
+        });
+      }
+    }
+
+    // Frequent-trading broker commission roast
+    if (
+      (this.trades.length >= 8 || this.totalFrictionCost >= 3_000) &&
+      this.trades.length >= this.nextBrokerRoastTrade
+    ) {
+      this.nextBrokerRoastTrade = this.trades.length + 3;
+      const roast = `券商感谢你的手续费 -${formatYuanInt(this.totalFrictionCost)}`;
+      this.chart.pushInlineFloat(roast, 'gold', sellPrice);
+      this.ui.onTopBanner(roast, 'gold');
+    }
 
     if (returnPct >= 0.05 && returnPct > this.bestSingleTradePct) {
       this.bestSingleTradePct = returnPct;
@@ -506,15 +750,55 @@ export class HoldAllInGame {
       this.newsImpactFlash = Math.max(0, this.newsImpactFlash - dt * 1.6);
     }
 
+    // Brief dramatic watch window after pinbar liquidation so player watches it rip back up!
+    if (this.liquidationWatchTimer > 0) {
+      this.market.step(dt);
+      this.liquidationWatchTimer = Math.max(0, this.liquidationWatchTimer - dt);
+      if (
+        !this.pendingPinbarRoastShown &&
+        this.liquidationWatchTimer <= 0.45
+      ) {
+        this.pendingPinbarRoastShown = true;
+        this.ui.onTopBanner('插针定点爆破！刚爆仓就起飞', 'gold');
+      }
+      if (this.liquidationWatchTimer <= 0) {
+        this.finishRound(true, true);
+      }
+      this.renderChart(dt, nowMs);
+      return;
+    }
+
     if (this.mode !== 'ended') {
       const step = this.market.step(dt);
       const price = step.price;
 
       if (this.mode === 'playing') {
+        if (step.overnightCloseStarted) {
+          this.sound.playOvernightClose();
+          this.emitHud();
+          this.renderChart(dt, nowMs);
+          return;
+        }
+
+        if (step.overnightGapOpened) {
+          const liquidatedOnGap = this.handleOvernightGapOpened(step.overnightGapOpened);
+          if (liquidatedOnGap) {
+            this.renderChart(dt, nowMs);
+            return;
+          }
+        }
+
+        // Pause timers cleanly during the 0.5s overnight auction veil
+        if (this.market.overnightPauseRemaining > 0) {
+          this.emitHud();
+          this.renderChart(dt, nowMs);
+          return;
+        }
+
         this.updateBreakingNews(dt);
 
         if (this.position) {
-          const liquidated = this.updateHoldingState(price, step.prevPrice, nowMs);
+          const liquidated = this.updateHoldingState(price, step.prevPrice, dt, nowMs);
           if (liquidated) {
             this.renderChart(dt, nowMs);
             return;
@@ -536,6 +820,80 @@ export class HoldAllInGame {
     this.renderChart(dt, nowMs);
   }
 
+  private handleOvernightGapOpened(gap: OvernightGapMarker): boolean {
+    const pctAbsStr = `${(Math.abs(gap.gapPct) * 100).toFixed(1)}%`;
+
+    if (this.position) {
+      const pos = this.position;
+      this.overnightTradesCount += 1;
+      const beforeEquity = pos.liveEquity;
+      const afterEquity = this.computePositionEquity(pos, gap.openPrice);
+
+      if (this.isPositionLiquidated(pos, gap.openPrice, afterEquity)) {
+        this.overnightWorstGapPct = Math.min(this.overnightWorstGapPct, gap.gapPct);
+        this.overnightNetPnl -= beforeEquity;
+        this.overnightLiquidated = true;
+        this.triggerLiquidation(gap.openPrice, 'overnight');
+        return true;
+      }
+
+      pos.liveEquity = afterEquity;
+      this.currentEquity = afterEquity;
+      const gapPnl = afterEquity - beforeEquity;
+      this.overnightNetPnl += gapPnl;
+
+      if (gap.gapPct >= 0) {
+        this.overnightBestGapPct = Math.max(this.overnightBestGapPct, gap.gapPct);
+        this.ui.onTopBanner(`赌赢隔夜！高开 +${pctAbsStr}`, 'gold');
+        this.ui.onCallout({
+          eyebrow: '赌赢隔夜',
+          value: `+${formatYuanInt(gapPnl)}`,
+          variant: 'gold',
+          size: 'xl',
+        });
+        this.sound.playOvernightGap(true, true);
+        this.ui.onAtmosphere('escape', 0.9);
+        vibrate([16, 22, 24]);
+      } else {
+        this.overnightWorstGapPct = Math.min(this.overnightWorstGapPct, gap.gapPct);
+        this.ui.onTopBanner(`隔夜闷杀 -${pctAbsStr}`, 'green');
+        this.ui.onCallout({
+          eyebrow: '隔夜闷杀',
+          value: `-${formatYuanInt(Math.abs(gapPnl))}`,
+          variant: 'green',
+          size: 'xl',
+        });
+        this.sound.playOvernightGap(false, true);
+        this.ui.onAtmosphere('crash', 0.85);
+        vibrate([26, 20, 32]);
+      }
+      return false;
+    }
+
+    // Flat overnight emotional feedback
+    if (gap.gapPct <= -0.04) {
+      this.ui.onTopBanner('空仓躲过核按钮！', 'gold');
+      this.ui.onCallout({
+        eyebrow: `Day ${gap.day} 低开`,
+        value: `-${pctAbsStr}`,
+        variant: 'gold',
+        size: 'lg',
+      });
+      this.sound.playOvernightGap(false, false);
+      this.ui.onAtmosphere('escape', 0.62);
+    } else if (gap.gapPct >= 0.04) {
+      this.ui.onTopBanner('踏空一字高开！', 'green');
+      this.ui.onCallout({
+        eyebrow: `Day ${gap.day} 高开`,
+        value: `+${pctAbsStr}`,
+        variant: 'green',
+        size: 'lg',
+      });
+      this.sound.playOvernightGap(true, false);
+    }
+    return false;
+  }
+
   private renderChart(dt: number, nowMs: number): void {
     this.chart.render(
       {
@@ -546,6 +904,7 @@ export class HoldAllInGame {
         position: this.position,
         postSell: this.postSell,
         markers: this.markers,
+        overnightGaps: this.market.overnightGaps,
         currentEquity: this.currentEquity,
         initialEquity: INITIAL_EQUITY,
         mode: this.mode,
@@ -557,17 +916,19 @@ export class HoldAllInGame {
   }
 
   private updateBreakingNews(dt: number): void {
-    // 1. Check if a scheduled news event should trigger now
     if (!this.activeNews) {
       const elapsed = this.market.roundCandlesElapsed;
       for (const spec of this.newsQueue) {
         if (!this.triggeredNewsIds.has(spec.id) && elapsed >= spec.triggerCandle) {
           this.triggeredNewsIds.add(spec.id);
+          const countdown =
+            spec.countdownSec ??
+            (spec.newsKind === 'lagged' ? 0.45 : spec.newsKind === 'rumor' ? 1.0 : 0.9);
           this.activeNews = {
             spec,
             phase: 'countdown',
-            countdownRemaining: NEWS_COUNTDOWN_SEC,
-            totalCountdown: NEWS_COUNTDOWN_SEC,
+            countdownRemaining: countdown,
+            totalCountdown: countdown,
             impactRemaining: NEWS_IMPACT_LINGER_SEC,
           };
           this.sound.playNewsAlert(spec.tagType);
@@ -578,7 +939,6 @@ export class HoldAllInGame {
       return;
     }
 
-    // 2. Advance active news countdown / impact linger
     if (this.activeNews.phase === 'countdown') {
       this.activeNews.countdownRemaining = Math.max(0, this.activeNews.countdownRemaining - dt);
       if (this.activeNews.countdownRemaining <= 0) {
@@ -587,7 +947,6 @@ export class HoldAllInGame {
         this.newsImpactFlash = 1;
         this.market.injectNewsShock(spec);
 
-        // Drama on impact (especially for 30% anti-pattern twists!)
         if (spec.isTwist && spec.twistCallout) {
           const isUp = spec.impactDriftPerCandle >= 0;
           this.ui.onTopBanner(spec.twistCallout, isUp ? 'red' : 'green');
@@ -609,25 +968,42 @@ export class HoldAllInGame {
   /**
    * Returns true if the position got liquidated this tick!
    */
-  private updateHoldingState(price: number, prevPrice: number, nowMs: number): boolean {
+  private updateHoldingState(
+    price: number,
+    prevPrice: number,
+    dt: number,
+    nowMs: number,
+  ): boolean {
     const pos = this.position!;
 
-    // Compute exact continuous isolated-margin leveraged equity
-    const deltaPct = pos.marginAnchorPrice > 0 ? (price - pos.marginAnchorPrice) / pos.marginAnchorPrice : 0;
-    const rawEquity = pos.marginAnchorEquity * (1 + deltaPct * pos.leverage);
-    const liveEquity = Number.isFinite(rawEquity) ? Math.max(0, rawEquity) : 0;
+    const liveEquity = this.computePositionEquity(pos, price);
 
-    // Check strict liquidation trigger for 3x / 5x leverage
-    if (
-      pos.leverage > 1 &&
-      (liveEquity <= 0 || (pos.liquidationPrice !== null && price <= pos.liquidationPrice))
-    ) {
-      this.triggerLiquidation(price);
+    // Check strict liquidation trigger even during lock / queued sell / matching / limit-down queue!
+    if (this.isPositionLiquidated(pos, price, liveEquity)) {
+      const cause = this.market.isCurrentCandlePinbar() ? 'pinbar' : 'normal';
+      this.triggerLiquidation(price, cause);
       return true;
     }
 
     pos.liveEquity = liveEquity;
     this.currentEquity = liveEquity;
+
+    // 1. Advance 0.9s lightweight T+1 lock countdown
+    if (pos.lockRemaining > 0) {
+      pos.lockRemaining = Math.max(0, pos.lockRemaining - dt);
+      if (pos.lockRemaining <= 0 && pos.sellQueued && !pos.pendingSell) {
+        this.beginSellMatching();
+      }
+    }
+
+    // 2. Advance active sell matching / waterfall / limit-down queue
+    if (pos.pendingSell) {
+      pos.pendingSell.remaining = Math.max(0, pos.pendingSell.remaining - dt);
+      if (pos.pendingSell.remaining <= 0) {
+        this.executePendingSell();
+        return false;
+      }
+    }
 
     const tradePnl = liveEquity - pos.buyEquity;
     const tradeReturnPct = pos.buyEquity > 0 ? tradePnl / pos.buyEquity : 0;
@@ -637,10 +1013,23 @@ export class HoldAllInGame {
     if (tradePnl > pos.peakPnl) pos.peakPnl = tradePnl;
     if (tradePnl < pos.troughPnl) pos.troughPnl = tradePnl;
 
+    // Detect Fakeout trap (chased a fake breakout & got dumped on)
+    if (
+      pos.boughtInFakeout &&
+      !pos.triggeredFakeoutRoast &&
+      this.market.getActiveFakeoutPhase() === 'dump' &&
+      tradeReturnPct <= -0.025
+    ) {
+      pos.triggeredFakeoutRoast = true;
+      this.ui.onTopBanner('主力画门！追高站岗', 'green');
+      this.chart.pushInlineFloat('主力画门！追高站岗', 'green', price);
+      this.ui.onAtmosphere('crash', 0.65);
+    }
+
     const stepDeltaPct = prevPrice > 0 ? (price - prevPrice) / prevPrice : 0;
     this.sound.playHoldTick(tradeReturnPct, stepDeltaPct, pos.leverage);
 
-    // 1. Profit / Loss RMB milestones
+    // Profit / Loss RMB milestones
     if (totalPnl > 0) {
       for (const m of PROFIT_MILESTONES) {
         if (totalPnl >= m && !pos.triggeredProfitMilestones.has(m)) {
@@ -667,7 +1056,7 @@ export class HoldAllInGame {
       }
     }
 
-    // 2. Round-high total return celebration
+    // Round-high total return celebration
     if (totalReturnPct >= this.roundPeakReturnPct + 0.06 && nowMs - this.lastPeakCalloutMs > 1100) {
       this.roundPeakReturnPct = totalReturnPct;
       this.lastPeakCalloutMs = nowMs;
@@ -679,7 +1068,7 @@ export class HoldAllInGame {
       });
     }
 
-    // 3. Special badges while holding: 精准抄底 & 深V反杀
+    // Special badges while holding: 精准抄底 & 深V反杀
     if (!pos.triggeredDipBadge && pos.entryDrawdownPct >= 0.14 && tradeReturnPct >= 0.065) {
       pos.triggeredDipBadge = true;
       this.ui.onTopBanner('精准抄底', 'gold');
@@ -700,9 +1089,9 @@ export class HoldAllInGame {
   }
 
   /** Dramatic leveraged liquidation blow-up! */
-  private triggerLiquidation(price: number): void {
+  private triggerLiquidation(price: number, cause: 'normal' | 'overnight' | 'pinbar'): void {
     const pos = this.position!;
-    const liqPrice = pos.liquidationPrice ?? price;
+    const liqPrice = cause === 'overnight' ? price : (pos.liquidationPrice ?? price);
 
     this.cashEquity = 0;
     this.currentEquity = 0;
@@ -717,6 +1106,10 @@ export class HoldAllInGame {
       sellEquity: 0,
       pnlAmount: -pos.buyEquity,
       returnPct: -1,
+      frictionCost: pos.buyFee,
+      slippageCost: 0,
+      slippagePct: 0,
+      sellMode: 'liquidation',
       maxEscapePct: 0,
       maxDodgedAmount: 0,
       maxSoldEarlyPct: 0,
@@ -742,15 +1135,39 @@ export class HoldAllInGame {
     this.sound.playLiquidation();
     vibrate([45, 30, 65, 30, 100]);
     this.ui.onAtmosphere('liquidation', 1.0);
-    this.ui.onTopBanner('💥 爆仓归零！', 'red');
-    this.ui.onCallout({
-      eyebrow: '强平爆仓 · 归零',
-      value: '¥0',
-      variant: 'red',
-      size: 'xl',
-    });
 
-    this.finishRound(true, true);
+    if (cause === 'overnight') {
+      this.overnightLiquidated = true;
+      this.ui.onTopBanner('💥 隔夜跳空穿仓爆仓！', 'red');
+      this.ui.onCallout({
+        eyebrow: '隔夜穿仓 · 归零',
+        value: '¥0',
+        variant: 'red',
+        size: 'xl',
+      });
+      this.finishRound(true, true);
+    } else if (cause === 'pinbar') {
+      this.pinbarLiquidated = true;
+      this.pendingPinbarRoastShown = false;
+      this.liquidationWatchTimer = 0.72;
+      this.ui.onTopBanner('💥 插针精准爆破！', 'red');
+      this.ui.onCallout({
+        eyebrow: '插针强平 · 归零',
+        value: '¥0',
+        variant: 'red',
+        size: 'xl',
+      });
+      this.emitHud();
+    } else {
+      this.ui.onTopBanner('💥 爆仓归零！', 'red');
+      this.ui.onCallout({
+        eyebrow: '强平爆仓 · 归零',
+        value: '¥0',
+        variant: 'red',
+        size: 'xl',
+      });
+      this.finishRound(true, true);
+    }
   }
 
   private updatePostSellState(price: number, nowMs: number): void {
@@ -850,13 +1267,33 @@ export class HoldAllInGame {
   }
 
   private finishRound(busted: boolean, liquidated: boolean): void {
-    // Auto-close any open position cleanly at final price
+    // Force-settle any open / locked / queued / matching / limit-down position cleanly at final price
     if (this.position) {
       const pos = this.position;
       const finalPrice = this.market.getCurrentPrice();
-      const finalEquity = Number.isFinite(pos.liveEquity) ? Math.max(0, pos.liveEquity) : 0;
+      const grossFinalEquity = this.computePositionEquity(pos, finalPrice);
+      const sellFee = grossFinalEquity * SELL_FRICTION_RATE;
+      this.totalFrictionCost += sellFee;
+
+      let slippageCost = 0;
+      let slippagePct = 0;
+      if (pos.pendingSell) {
+        slippagePct =
+          pos.pendingSell.triggerPrice > 0
+            ? Math.max(0, (pos.pendingSell.triggerPrice - finalPrice) / pos.pendingSell.triggerPrice)
+            : 0;
+        slippageCost = Math.max(0, pos.pendingSell.triggerEquity - grossFinalEquity);
+        this.totalSlippageCost += slippageCost;
+      }
+
+      const finalEquity = Math.max(0, grossFinalEquity - sellFee);
       const pnlAmount = finalEquity - pos.buyEquity;
       const returnPct = pos.buyEquity > 0 ? pnlAmount / pos.buyEquity : 0;
+
+      if (pos.entryDrawdownPct >= 0.08 && pnlAmount < 0) {
+        this.knifeCatchLossCount += 1;
+      }
+
       this.cashEquity = finalEquity;
       this.currentEquity = finalEquity;
 
@@ -870,6 +1307,10 @@ export class HoldAllInGame {
         sellEquity: finalEquity,
         pnlAmount,
         returnPct,
+        frictionCost: pos.buyFee + sellFee,
+        slippageCost,
+        slippagePct,
+        sellMode: 'forced',
         maxEscapePct: 0,
         maxDodgedAmount: 0,
         maxSoldEarlyPct: 0,
@@ -893,10 +1334,12 @@ export class HoldAllInGame {
 
     this.mode = 'ended';
     this.activeNews = null;
+    this.liquidationWatchTimer = 0;
 
     const posterData: PosterRoundData = {
       candles: this.market.getRoundCandlesSnapshot(),
       markers: this.markers.map((m) => ({ ...m })),
+      overnightGaps: this.market.overnightGaps.map((g) => ({ ...g })),
       basePrice: this.market.basePrice,
     };
 
@@ -920,10 +1363,10 @@ export class HoldAllInGame {
     if (liquidated) return 2;
     if (totalReturnPct <= -0.8) return 4;
     if (totalReturnPct < -0.4) return Math.round(8 + ((totalReturnPct + 0.8) / 0.4) * 14);
-    if (totalReturnPct < 0) return Math.round(22 + ((totalReturnPct + 0.4) / 0.4) * 26);
-    if (totalReturnPct < 0.25) return Math.round(50 + (totalReturnPct / 0.25) * 22);
-    if (totalReturnPct < 0.75) return Math.round(72 + ((totalReturnPct - 0.25) / 0.5) * 17);
-    if (totalReturnPct < 1.8) return Math.round(89 + ((totalReturnPct - 0.75) / 1.05) * 8);
+    if (totalReturnPct < 0) return Math.round(22 + ((totalReturnPct + 0.4) / 0.4) * 28);
+    if (totalReturnPct < 0.25) return Math.round(52 + (totalReturnPct / 0.25) * 22);
+    if (totalReturnPct < 0.75) return Math.round(74 + ((totalReturnPct - 0.25) / 0.5) * 16);
+    if (totalReturnPct < 1.8) return Math.round(90 + ((totalReturnPct - 0.75) / 1.05) * 8);
     return 99;
   }
 
@@ -953,6 +1396,10 @@ export class HoldAllInGame {
       if (t.wasTopSell) topSellCount += 1;
     }
 
+    const totalFrictionCost = Math.round(this.totalFrictionCost);
+    const totalSlippageCost = Math.round(this.totalSlippageCost);
+    const totalRealityDrag = totalFrictionCost + totalSlippageCost;
+
     const { title, quote } = this.gradePersona({
       busted,
       liquidated,
@@ -963,6 +1410,14 @@ export class HoldAllInGame {
       maxDodgedAmount,
       maxEscapePct,
       topSellCount,
+      totalFrictionCost,
+      totalSlippageCost,
+      overnightNetPnl: this.overnightNetPnl,
+      overnightBestGapPct: this.overnightBestGapPct,
+      overnightWorstGapPct: this.overnightWorstGapPct,
+      overnightLiquidated: this.overnightLiquidated,
+      pinbarLiquidated: this.pinbarLiquidated,
+      knifeCatchLossCount: this.knifeCatchLossCount,
     });
 
     return {
@@ -987,6 +1442,17 @@ export class HoldAllInGame {
       maxEscapePct,
       topSellCount,
       maxLeverageUsed: this.maxLeverageUsedInRound,
+      totalFrictionCost,
+      totalSlippageCost,
+      totalRealityDrag,
+      overnightTradesCount: this.overnightTradesCount,
+      overnightNetPnl: Math.round(this.overnightNetPnl),
+      overnightBestGapPct: this.overnightBestGapPct,
+      overnightWorstGapPct: this.overnightWorstGapPct,
+      overnightLiquidated: this.overnightLiquidated,
+      pinbarLiquidated: this.pinbarLiquidated,
+      limitDownTrapCount: this.limitDownTrapCount,
+      knifeCatchLossCount: this.knifeCatchLossCount,
       busted,
       liquidated,
       beatPct: this.estimateBeatPct(totalReturnPct, liquidated),
@@ -1005,7 +1471,28 @@ export class HoldAllInGame {
     maxDodgedAmount: number;
     maxEscapePct: number;
     topSellCount: number;
+    totalFrictionCost: number;
+    totalSlippageCost: number;
+    overnightNetPnl: number;
+    overnightBestGapPct: number;
+    overnightWorstGapPct: number;
+    overnightLiquidated: boolean;
+    pinbarLiquidated: boolean;
+    knifeCatchLossCount: number;
   }): { title: string; quote: string } {
+    // 1. Signature v3 realistic liquidation / catastrophe titles
+    if (s.pinbarLiquidated) {
+      return {
+        title: '插针爆破受害者',
+        quote: '一根下影线精准定点爆破，刚把你清仓行情就原地起飞。',
+      };
+    }
+    if (s.overnightLiquidated) {
+      return {
+        title: '核按钮接盘侠',
+        quote: '满仓带杠杆赌明天，次日竞价直接一记隔夜核按钮送走。',
+      };
+    }
     if (s.liquidated) {
       if (s.maxLeverageUsed === 5) {
         return s.tradeCount <= 1
@@ -1032,9 +1519,37 @@ export class HoldAllInGame {
     if (s.tradeCount === 0) {
       return {
         title: '空仓看戏大师',
-        quote: '只要我不出手，庄家就永远割不到我。',
+        quote: '只要我不出手，庄家和券商就永远割不到我。',
       };
     }
+
+    // 2. Signature v3 realistic behavioral titles
+    if (s.overnightBestGapPct >= 0.06 && s.overnightNetPnl >= 12_000 && s.totalReturnPct >= 0.2) {
+      return {
+        title: '隔夜赌神',
+        quote: '别人收盘吓得空仓避险，你满仓过夜直接睡出暴涨跳空！',
+      };
+    }
+    if (s.overnightWorstGapPct <= -0.06 && s.overnightNetPnl <= -8_000 && s.totalReturnPct < 0) {
+      return {
+        title: '核按钮接盘侠',
+        quote: '心存侥幸满仓过夜，次日竞价直接把门焊死闷杀出局。',
+      };
+    }
+    if ((s.tradeCount >= 8 || s.totalFrictionCost >= 3_000) && s.totalReturnPct < 0.12) {
+      return {
+        title: '券商年度 VIP',
+        quote: '行情没赚到几个钱，但券商营业部年底已经给你备好果篮。',
+      };
+    }
+    if (s.knifeCatchLossCount >= 2 && s.totalReturnPct <= -0.15) {
+      return {
+        title: '半山腰抄底王',
+        quote: '跌 10% 抄一次、再跌 10% 补一次，硬生生把短线抄成了股东。',
+      };
+    }
+
+    // 3. Classic performance tier titles
     if (s.totalReturnPct >= 1.5 && s.maxLeverageUsed >= 3) {
       return {
         title: '杠杆修罗',
@@ -1047,7 +1562,10 @@ export class HoldAllInGame {
         quote: '龙虎榜榜一常驻嘉宾，主力见了都要敬三分。',
       };
     }
-    if ((s.topSellCount >= 1 && s.maxEscapePct >= 0.15) || s.maxDodgedAmount >= 20_000) {
+    if (
+      s.totalReturnPct >= 0.05 &&
+      ((s.topSellCount >= 1 && s.maxEscapePct >= 0.15) || s.maxDodgedAmount >= 20_000)
+    ) {
       return {
         title: '逃顶之神',
         quote: '每次都在瀑布前毫秒抽身，精准避开核按钮。',
@@ -1062,19 +1580,19 @@ export class HoldAllInGame {
     if (s.totalReturnPct >= 0.15) {
       return {
         title: '波段大师',
-        quote: '节奏拿捏稳准狠，复利机器正在轰鸣运转。',
+        quote: '节奏拿捏稳准狠，扣除摩擦依旧稳稳复利。',
       };
     }
     if (s.totalReturnPct >= 0) {
       return {
         title: '稳健老股民',
-        quote: '虽然没吃成大胖子，但保住本金就是胜利。',
+        quote: '在真实盘口摩擦下还能保住本金盈利，已经跑赢大半散户。',
       };
     }
     if (s.totalReturnPct > -0.18) {
       return {
         title: '过山车乘客',
-        quote: '账面浮盈过、心跳加速过，最后买了一张体验券。',
+        quote: '账面浮盈过、心跳加速过，最后给券商交了一张门票钱。',
       };
     }
     if (s.totalReturnPct > -0.4) {
@@ -1100,7 +1618,7 @@ export class HoldAllInGame {
     if (this.playMode === 'history') {
       return this.activeScenario?.eraHint ?? '神秘历史盲盒';
     }
-    return '经典妖股剧本';
+    return '经典随机 · 真实盘口';
   }
 
   private emitHud(): void {
@@ -1126,6 +1644,16 @@ export class HoldAllInGame {
       clueLabel: this.getClueLabel(),
       dailyCompletedToday,
       activeNews: this.activeNews,
+      currentDay: this.market.currentDay,
+      totalDays: MonsterMarket.TOTAL_DAYS,
+      preCloseWarningSec: this.mode === 'playing' ? this.market.getPreCloseWarningSec() : null,
+      overnightPauseRemaining: this.mode === 'playing' ? this.market.overnightPauseRemaining : 0,
+      lockRemaining: this.position?.lockRemaining ?? 0,
+      lockTotal: LOCK_DURATION_SEC,
+      sellQueued: this.position?.sellQueued ?? false,
+      pendingSell: this.position?.pendingSell ?? null,
+      totalFrictionCost: this.totalFrictionCost,
+      totalSlippageCost: this.totalSlippageCost,
     });
   }
 

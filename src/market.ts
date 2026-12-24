@@ -1,5 +1,14 @@
 import { createRng } from './scenarios';
-import type { Candle, HistoricalScenario, MarketPhase, NewsEventSpec, PhaseSegment } from './types';
+import type {
+  Candle,
+  HistoricalScenario,
+  MarketPatternEvent,
+  MarketPhase,
+  NewsEventSpec,
+  OvernightGapMarker,
+  OvernightGapSpec,
+  PhaseSegment,
+} from './types';
 
 interface ActiveCandlePlan {
   open: number;
@@ -8,12 +17,13 @@ interface ActiveCandlePlan {
   lowOvershoot: number;
   phase: MarketPhase;
   volumeBase: number;
-  /** Random seeds for organic 60fps intrabar price dancing */
   midPeakAt: number;
   midTroughAt: number;
   wobblePhase: number;
   wobbleFreq: number;
   wobbleAmp: number;
+  /** Non-zero when this candle is a washout long-lower-wick Pin Bar */
+  pinbarSpikeDepth: number;
 }
 
 interface NewsShockOverride {
@@ -23,20 +33,45 @@ interface NewsShockOverride {
   volumeBoost: number;
 }
 
+interface ActiveFakeoutRuntime {
+  startCandle: number;
+  lureCandles: number;
+  dumpCandles: number;
+  stepIndex: number; // 0 .. lureCandles + dumpCandles - 1
+}
+
 export interface MarketResetOptions {
   scenario?: HistoricalScenario | null;
   seed?: number | null;
+  newsEvents?: NewsEventSpec[];
+}
+
+export interface MarketStepResult {
+  candleClosed: boolean;
+  price: number;
+  prevPrice: number;
+  roundComplete: boolean;
+  overnightCloseStarted: boolean;
+  overnightGapOpened: OvernightGapMarker | null;
 }
 
 /**
- * Monster-Stock (妖股) & Historical Scenario Market Engine
- * Supports deterministic seeded runs (Daily Challenge), 10 historical scenarios,
- * classic random monster-stock scripts, and real-time breaking-news shock injection.
+ * Real-Market Friction & Monster-Stock Engine (v3)
+ * Features:
+ * - 4 Trading Days per round with 3 Overnight Gaps (0.5s halt + 2.5s pre-close warning)
+ * - Scripted & procedural Fakeout (诱多画门) and Washout Pin Bar (洗盘插针) patterns
+ * - Insider front-run pre-moves for Lagged Breaking News (📡 延迟快讯)
+ * - Balanced Classic Random archetypes (bull, grinding bear, range whipsaw, pig-butchering, V-crash)
+ * - 100% deterministic seeded runs for Daily Challenge
  */
 export class MonsterMarket {
   public static readonly CANDLE_DURATION = 0.45; // seconds per candle
-  public static readonly DEFAULT_ROUND_CANDLES = 125; // ~56 seconds per round
+  public static readonly DEFAULT_ROUND_CANDLES = 124; // ~56 seconds + 1.5s overnight halts
   public static readonly LEAD_IN_CANDLES = 24;
+  public static readonly DAY_CLOSE_CANDLES = [30, 60, 90] as const;
+  public static readonly TOTAL_DAYS = 4;
+  public static readonly OVERNIGHT_PAUSE_SEC = 0.5;
+  public static readonly PRE_CLOSE_WARN_SEC = 2.5;
 
   public basePrice = 100;
   public candles: Candle[] = [];
@@ -45,6 +80,19 @@ export class MonsterMarket {
   public roundCandlesElapsed = 0;
   public roundTotalCandles = MonsterMarket.DEFAULT_ROUND_CANDLES;
   public roundStartCandleIndex = MonsterMarket.LEAD_IN_CANDLES;
+
+  // Trading day & overnight gap state
+  public currentDay = 1;
+  public overnightPauseRemaining = 0;
+  public overnightGaps: OvernightGapMarker[] = [];
+
+  private pendingOvernightAtCandle: number | null = null;
+  private scriptedGaps: OvernightGapSpec[] = [];
+  private patterns: MarketPatternEvent[] = [];
+  private triggeredPatternKeys = new Set<string>();
+  private activeFakeout: ActiveFakeoutRuntime | null = null;
+  private scheduledNewsEvents: NewsEventSpec[] = [];
+  private triggeredPreMoveIds = new Set<string>();
 
   private segments: PhaseSegment[] = [];
   private segIdx = 0;
@@ -55,13 +103,17 @@ export class MonsterMarket {
   private rng: () => number = () => Math.random();
   private activeScenario: HistoricalScenario | null = null;
   private activeSeed: number | null = null;
-  private priceFloorRatio = 0.22;
+  private priceFloorRatio = 0.2;
   private priceCeilingRatio = 3.6;
   private newsShock: NewsShockOverride | null = null;
 
   constructor(demo = true, opts?: MarketResetOptions) {
     this.isDemo = demo;
     this.reset(demo, opts);
+  }
+
+  public nextRandom(): number {
+    return this.rng();
   }
 
   private randRange(min: number, max: number): number {
@@ -76,20 +128,33 @@ export class MonsterMarket {
     this.isDemo = demo;
     this.activeScenario = opts?.scenario ?? null;
     this.activeSeed = opts?.seed ?? null;
+    this.scheduledNewsEvents = opts?.newsEvents ? opts.newsEvents.map((n) => ({ ...n })) : [];
     this.newsShock = null;
     this.basePrice = 100;
     this.candles = [];
     this.roundCandlesElapsed = 0;
     this.candleProgress = 0;
 
+    this.currentDay = 1;
+    this.overnightPauseRemaining = 0;
+    this.pendingOvernightAtCandle = null;
+    this.overnightGaps = [];
+    this.triggeredPatternKeys.clear();
+    this.activeFakeout = null;
+    this.triggeredPreMoveIds.clear();
+
     if (this.activeScenario) {
       this.roundTotalCandles = this.activeScenario.roundCandles;
       this.priceFloorRatio = this.activeScenario.priceFloorRatio;
       this.priceCeilingRatio = this.activeScenario.priceCeilingRatio;
+      this.scriptedGaps = this.activeScenario.overnightGaps
+        ? this.activeScenario.overnightGaps.map((g) => ({ ...g }))
+        : [];
     } else {
       this.roundTotalCandles = MonsterMarket.DEFAULT_ROUND_CANDLES;
-      this.priceFloorRatio = 0.22;
+      this.priceFloorRatio = 0.18;
       this.priceCeilingRatio = 3.6;
+      this.scriptedGaps = [];
     }
 
     // Use deterministic lead-in RNG when seeded (daily challenge), otherwise fresh RNG
@@ -103,11 +168,10 @@ export class MonsterMarket {
     this.candles = leadIn;
     this.roundStartCandleIndex = this.candles.length;
 
-    // Now lock the exact round RNG before generating round segments/candles
+    // Lock exact round RNG before generating round segments/patterns/candles
     if (this.activeSeed !== null) {
       this.rng = createRng(this.activeSeed);
     } else if (this.activeScenario) {
-      // Slight variation each time you replay a blind-box scenario while preserving signature shape
       const jitterSeed = (this.activeScenario.baseSeed ^ Math.floor(Math.random() * 0xffffffff)) >>> 0;
       this.rng = createRng(jitterSeed);
     } else {
@@ -117,16 +181,18 @@ export class MonsterMarket {
     this.segments = this.activeScenario
       ? this.activeScenario.segments.map((s) => ({ ...s }))
       : this.buildDramaticScript(false);
+    this.patterns = this.activeScenario?.patterns
+      ? this.activeScenario.patterns.map((p) => ({ ...p }))
+      : this.buildClassicPatterns();
     this.segIdx = 0;
     this.segRemaining = this.segments[0].candles;
 
     const lastClose = this.candles[this.candles.length - 1].close;
-    this.startNextCandle(lastClose);
+    this.startNextCandle(lastClose, false);
   }
 
   /**
-   * Seamlessly convert ongoing demo chart into a live round without visual jump:
-   * re-baseline 0% to current price and lock deterministic round RNG if seeded.
+   * Seamlessly convert ongoing demo chart into a live round without visual jump.
    */
   public transitionDemoToLive(opts?: MarketResetOptions): void {
     this.isDemo = false;
@@ -134,22 +200,34 @@ export class MonsterMarket {
     if (opts !== undefined) {
       this.activeScenario = opts.scenario ?? null;
       this.activeSeed = opts.seed ?? null;
+      this.scheduledNewsEvents = opts.newsEvents ? opts.newsEvents.map((n) => ({ ...n })) : [];
     }
+
+    this.currentDay = 1;
+    this.overnightPauseRemaining = 0;
+    this.pendingOvernightAtCandle = null;
+    this.overnightGaps = [];
+    this.triggeredPatternKeys.clear();
+    this.activeFakeout = null;
+    this.triggeredPreMoveIds.clear();
 
     if (this.activeScenario) {
       this.roundTotalCandles = this.activeScenario.roundCandles;
       this.priceFloorRatio = this.activeScenario.priceFloorRatio;
       this.priceCeilingRatio = this.activeScenario.priceCeilingRatio;
+      this.scriptedGaps = this.activeScenario.overnightGaps
+        ? this.activeScenario.overnightGaps.map((g) => ({ ...g }))
+        : [];
     } else {
       this.roundTotalCandles = MonsterMarket.DEFAULT_ROUND_CANDLES;
-      this.priceFloorRatio = 0.22;
+      this.priceFloorRatio = 0.18;
       this.priceCeilingRatio = 3.6;
+      this.scriptedGaps = [];
     }
 
     this.basePrice = this.currentCandle.close;
     this.roundCandlesElapsed = 0;
 
-    // Keep recent 26 candles so left history stays continuous
     if (this.candles.length > 28) {
       const cut = this.candles.length - 28;
       this.candles = this.candles.slice(cut);
@@ -160,7 +238,6 @@ export class MonsterMarket {
     }
     this.roundStartCandleIndex = this.currentCandle.index;
 
-    // Lock deterministic round RNG for daily challenge so relative returns are 100% identical
     if (this.activeSeed !== null) {
       this.rng = createRng(this.activeSeed);
     } else if (this.activeScenario) {
@@ -173,15 +250,17 @@ export class MonsterMarket {
     this.segments = this.activeScenario
       ? this.activeScenario.segments.map((s) => ({ ...s }))
       : this.buildDramaticScript(true);
+    this.patterns = this.activeScenario?.patterns
+      ? this.activeScenario.patterns.map((p) => ({ ...p }))
+      : this.buildClassicPatterns();
     this.segIdx = 0;
     this.segRemaining = this.segments[0].candles;
     this.candleProgress = 0;
-    this.startNextCandle(this.basePrice);
+    this.startNextCandle(this.basePrice, false);
   }
 
   /**
-   * Triggered the instant a breaking news 1.5s countdown finishes!
-   * Immediately nudges the live forming candle AND applies an intense multi-candle shock.
+   * Triggered the instant a breaking news countdown finishes.
    */
   public injectNewsShock(spec: NewsEventSpec): void {
     this.newsShock = {
@@ -191,20 +270,22 @@ export class MonsterMarket {
       volumeBoost: spec.impactVolumeBoost,
     };
 
-    // Instant visual reaction on the live forming candle
     const minFloor = this.basePrice * this.priceFloorRatio;
     const maxCeil = this.basePrice * this.priceCeilingRatio;
     const impulse = spec.impactDriftPerCandle * 0.72;
     const nudged = Math.max(minFloor, Math.min(maxCeil, this.currentCandle.close * (1 + impulse)));
     this.plan.targetClose = nudged;
     this.plan.volumeBase = Math.max(this.plan.volumeBase, spec.impactVolumeBoost);
-    this.plan.wobbleAmp = Math.max(this.plan.wobbleAmp, this.currentCandle.open * spec.impactVolatility * 0.42);
+    this.plan.wobbleAmp = Math.max(
+      this.plan.wobbleAmp,
+      this.currentCandle.open * spec.impactVolatility * 0.42,
+    );
   }
 
   private generateLeadInCandles(): Candle[] {
     const out: Candle[] = [];
     const total = MonsterMarket.LEAD_IN_CANDLES;
-    let price = this.randRange(68, 78);
+    let price = this.randRange(76, 86);
 
     for (let i = 0; i < total; i++) {
       const t = i / (total - 1);
@@ -213,16 +294,12 @@ export class MonsterMarket {
       let phase: MarketPhase;
 
       if (t < 0.35) {
-        drift = this.randRange(-0.02, 0.024);
-        vol = 0.026;
+        drift = this.randRange(-0.02, 0.022);
+        vol = 0.024;
         phase = 'consolidation';
-      } else if (t < 0.65) {
-        drift = this.randRange(0.01, 0.04);
-        vol = 0.03;
-        phase = 'rally';
-      } else if (t < 0.88) {
-        drift = this.randRange(0.014, 0.05);
-        vol = 0.034;
+      } else if (t < 0.72) {
+        drift = this.randRange(0.006, 0.032);
+        vol = 0.028;
         phase = 'rally';
       } else {
         drift = ((100 - price) / Math.max(1, price)) * 0.45 + this.randRange(-0.014, 0.014);
@@ -253,85 +330,122 @@ export class MonsterMarket {
     return out;
   }
 
+  /**
+   * Realistic Classic Random mode with 5 distinct market archetypes:
+   * 0: Monster Stock Rally + Crash
+   * 1: Slow Grinding Bear with Bull Traps (阴跌慢熊)
+   * 2: Box Whipsaw Fakeout Meatgrinder (箱体画门)
+   * 3: 45-degree Pig-Butchering Flash Crash (杀猪盘闪崩)
+   * 4: Violent Crash + Pinbar Shakeouts + Deep V
+   */
   private buildDramaticScript(fromLiveEntry = false): PhaseSegment[] {
-    const variant = this.randInt(0, 2);
+    const archetype = this.randInt(0, 4);
+
+    if (archetype === 1) {
+      // Grinding bear with deceptive +10~14% dead-cat rallies
+      return [
+        { phase: 'consolidation', candles: 8, driftPerCandle: -0.004, volatility: 0.02, volumeBoost: 0.45 },
+        { phase: 'crash', candles: 12, driftPerCandle: -0.034, volatility: 0.032, volumeBoost: 0.84 },
+        { phase: 'rebound', candles: 7, driftPerCandle: 0.025, volatility: 0.028, volumeBoost: 0.72 },
+        { phase: 'shakeout', candles: 15, driftPerCandle: -0.026, volatility: 0.03, volumeBoost: 0.78 },
+        { phase: 'rebound', candles: 7, driftPerCandle: 0.024, volatility: 0.03, volumeBoost: 0.76 },
+        { phase: 'crash', candles: 16, driftPerCandle: -0.034, volatility: 0.036, volumeBoost: 0.9 },
+        { phase: 'rebound', candles: 8, driftPerCandle: 0.026, volatility: 0.032, volumeBoost: 0.8 },
+        { phase: 'shakeout', candles: 17, driftPerCandle: -0.024, volatility: 0.03, volumeBoost: 0.8 },
+        { phase: 'crash', candles: 18, driftPerCandle: -0.032, volatility: 0.036, volumeBoost: 0.88 },
+        { phase: 'consolidation', candles: 16, driftPerCandle: -0.008, volatility: 0.026, volumeBoost: 0.6 },
+      ];
+    }
+
+    if (archetype === 2) {
+      // Box whipsaw & fakeout range meatgrinder
+      return [
+        { phase: 'rally', candles: 10, driftPerCandle: 0.02, volatility: 0.024, volumeBoost: 0.68 },
+        { phase: 'crash', candles: 9, driftPerCandle: -0.026, volatility: 0.03, volumeBoost: 0.82 },
+        { phase: 'rebound', candles: 10, driftPerCandle: 0.022, volatility: 0.028, volumeBoost: 0.74 },
+        { phase: 'divergence', candles: 8, driftPerCandle: -0.004, volatility: 0.044, volumeBoost: 0.86 },
+        { phase: 'crash', candles: 10, driftPerCandle: -0.032, volatility: 0.036, volumeBoost: 0.9 },
+        { phase: 'rally', candles: 11, driftPerCandle: 0.026, volatility: 0.03, volumeBoost: 0.8 },
+        { phase: 'crash', candles: 11, driftPerCandle: -0.034, volatility: 0.038, volumeBoost: 0.92 },
+        { phase: 'rebound', candles: 12, driftPerCandle: 0.024, volatility: 0.03, volumeBoost: 0.78 },
+        { phase: 'divergence', candles: 9, driftPerCandle: -0.006, volatility: 0.046, volumeBoost: 0.88 },
+        { phase: 'crash', candles: 12, driftPerCandle: -0.03, volatility: 0.036, volumeBoost: 0.88 },
+        { phase: 'rally', candles: 10, driftPerCandle: 0.022, volatility: 0.028, volumeBoost: 0.72 },
+        { phase: 'consolidation', candles: 12, driftPerCandle: -0.008, volatility: 0.026, volumeBoost: 0.56 },
+      ];
+    }
+
+    if (archetype === 3) {
+      // 45-degree steady lure into flash crash
+      return [
+        { phase: 'rally', candles: 18, driftPerCandle: 0.02, volatility: 0.014, volumeBoost: 0.48 },
+        { phase: 'rally', candles: 18, driftPerCandle: 0.024, volatility: 0.016, volumeBoost: 0.58 },
+        { phase: 'parabolic', candles: 10, driftPerCandle: 0.034, volatility: 0.026, volumeBoost: 0.85 },
+        { phase: 'crash', candles: 14, driftPerCandle: -0.072, volatility: 0.044, volumeBoost: 1.0 },
+        { phase: 'rebound', candles: 8, driftPerCandle: 0.026, volatility: 0.036, volumeBoost: 0.82 },
+        { phase: 'crash', candles: 18, driftPerCandle: -0.052, volatility: 0.042, volumeBoost: 0.96 },
+        { phase: 'shakeout', candles: 18, driftPerCandle: -0.024, volatility: 0.032, volumeBoost: 0.78 },
+        { phase: 'consolidation', candles: 20, driftPerCandle: -0.006, volatility: 0.026, volumeBoost: 0.56 },
+      ];
+    }
+
+    if (archetype === 4) {
+      // Violent crash + deep V + secondary shakeout
+      return [
+        { phase: 'consolidation', candles: 10, driftPerCandle: 0.004, volatility: 0.022, volumeBoost: 0.48 },
+        { phase: 'crash', candles: 16, driftPerCandle: -0.054, volatility: 0.044, volumeBoost: 0.96 },
+        { phase: 'divergence', candles: 6, driftPerCandle: -0.006, volatility: 0.056, volumeBoost: 0.98 },
+        { phase: 'rebound', candles: 14, driftPerCandle: 0.044, volatility: 0.038, volumeBoost: 0.9 },
+        { phase: 'shakeout', candles: 10, driftPerCandle: -0.028, volatility: 0.034, volumeBoost: 0.74 },
+        { phase: 'parabolic', candles: 16, driftPerCandle: 0.046, volatility: 0.04, volumeBoost: 0.96 },
+        { phase: 'divergence', candles: 6, driftPerCandle: -0.008, volatility: 0.054, volumeBoost: 0.96 },
+        { phase: 'crash', candles: 18, driftPerCandle: -0.05, volatility: 0.042, volumeBoost: 0.96 },
+        { phase: 'rebound', candles: 12, driftPerCandle: 0.028, volatility: 0.032, volumeBoost: 0.78 },
+        { phase: 'consolidation', candles: 16, driftPerCandle: -0.006, volatility: 0.026, volumeBoost: 0.56 },
+      ];
+    }
+
+    // Archetype 0: Classic volatile monster stock (still tempered with sharp crashes)
     const segs: PhaseSegment[] = [];
-
-    if (fromLiveEntry) {
-      if (this.rng() < 0.55) {
-        segs.push(
-          { phase: 'shakeout', candles: this.randInt(3, 4), driftPerCandle: -this.randRange(0.016, 0.026), volatility: 0.024, volumeBoost: 0.5 },
-          { phase: 'rally', candles: this.randInt(9, 12), driftPerCandle: this.randRange(0.026, 0.042), volatility: 0.028, volumeBoost: 0.72 },
-        );
-      } else {
-        segs.push(
-          { phase: 'rally', candles: this.randInt(8, 11), driftPerCandle: this.randRange(0.028, 0.044), volatility: 0.028, volumeBoost: 0.7 },
-        );
-      }
+    if (fromLiveEntry && this.rng() < 0.6) {
       segs.push(
-        { phase: 'parabolic', candles: this.randInt(5, 7), driftPerCandle: this.randRange(0.048, 0.078), volatility: 0.042, volumeBoost: 0.96 },
-        { phase: 'divergence', candles: this.randInt(2, 4), driftPerCandle: this.randRange(-0.008, 0.012), volatility: 0.052, volumeBoost: 1.0 },
-        { phase: 'crash', candles: this.randInt(6, 9), driftPerCandle: -this.randRange(0.052, 0.082), volatility: 0.042, volumeBoost: 0.95 },
+        { phase: 'shakeout', candles: this.randInt(4, 5), driftPerCandle: -this.randRange(0.018, 0.028), volatility: 0.026, volumeBoost: 0.55 },
+        { phase: 'rally', candles: this.randInt(9, 12), driftPerCandle: this.randRange(0.024, 0.038), volatility: 0.028, volumeBoost: 0.72 },
       );
     } else {
       segs.push(
-        { phase: 'consolidation', candles: this.randInt(3, 5), driftPerCandle: this.randRange(-0.006, 0.008), volatility: 0.018, volumeBoost: 0.35 },
-        { phase: 'shakeout', candles: this.randInt(3, 5), driftPerCandle: -this.randRange(0.018, 0.03), volatility: 0.026, volumeBoost: 0.55 },
-        { phase: 'rally', candles: this.randInt(8, 11), driftPerCandle: this.randRange(0.026, 0.042), volatility: 0.028, volumeBoost: 0.7 },
-        { phase: 'parabolic', candles: this.randInt(5, 7), driftPerCandle: this.randRange(0.045, 0.072), volatility: 0.04, volumeBoost: 0.95 },
-        { phase: 'divergence', candles: this.randInt(2, 4), driftPerCandle: this.randRange(-0.01, 0.01), volatility: 0.05, volumeBoost: 1.0 },
-        { phase: 'crash', candles: this.randInt(6, 8), driftPerCandle: -this.randRange(0.05, 0.078), volatility: 0.04, volumeBoost: 0.92 },
+        { phase: 'consolidation', candles: this.randInt(4, 6), driftPerCandle: this.randRange(-0.006, 0.008), volatility: 0.02, volumeBoost: 0.38 },
+        { phase: 'rally', candles: this.randInt(9, 11), driftPerCandle: this.randRange(0.026, 0.04), volatility: 0.028, volumeBoost: 0.74 },
       );
     }
-
-    if (variant === 0) {
-      segs.push(
-        { phase: 'consolidation', candles: this.randInt(4, 6), driftPerCandle: this.randRange(-0.005, 0.01), volatility: 0.022, volumeBoost: 0.42 },
-        { phase: 'rebound', candles: this.randInt(5, 7), driftPerCandle: this.randRange(0.032, 0.05), volatility: 0.032, volumeBoost: 0.78 },
-        { phase: 'shakeout', candles: this.randInt(3, 4), driftPerCandle: -this.randRange(0.022, 0.035), volatility: 0.03, volumeBoost: 0.65 },
-        { phase: 'rally', candles: this.randInt(8, 10), driftPerCandle: this.randRange(0.03, 0.048), volatility: 0.03, volumeBoost: 0.8 },
-        { phase: 'parabolic', candles: this.randInt(6, 8), driftPerCandle: this.randRange(0.052, 0.084), volatility: 0.046, volumeBoost: 1.0 },
-        { phase: 'divergence', candles: this.randInt(3, 4), driftPerCandle: this.randRange(-0.012, 0.01), volatility: 0.056, volumeBoost: 1.0 },
-        { phase: 'crash', candles: this.randInt(7, 10), driftPerCandle: -this.randRange(0.054, 0.085), volatility: 0.044, volumeBoost: 0.98 },
-      );
-    } else if (variant === 1) {
-      segs.push(
-        { phase: 'rebound', candles: this.randInt(6, 8), driftPerCandle: this.randRange(0.034, 0.052), volatility: 0.034, volumeBoost: 0.8 },
-        { phase: 'crash', candles: this.randInt(4, 6), driftPerCandle: -this.randRange(0.042, 0.068), volatility: 0.038, volumeBoost: 0.85 },
-        { phase: 'consolidation', candles: this.randInt(4, 5), driftPerCandle: this.randRange(0.0, 0.012), volatility: 0.022, volumeBoost: 0.45 },
-        { phase: 'rally', candles: this.randInt(8, 11), driftPerCandle: this.randRange(0.034, 0.052), volatility: 0.032, volumeBoost: 0.82 },
-        { phase: 'parabolic', candles: this.randInt(6, 8), driftPerCandle: this.randRange(0.055, 0.085), volatility: 0.045, volumeBoost: 1.0 },
-        { phase: 'divergence', candles: this.randInt(2, 4), driftPerCandle: -0.005, volatility: 0.055, volumeBoost: 1.0 },
-        { phase: 'crash', candles: this.randInt(7, 9), driftPerCandle: -this.randRange(0.055, 0.088), volatility: 0.044, volumeBoost: 0.96 },
-      );
-    } else {
-      segs.push(
-        { phase: 'shakeout', candles: this.randInt(4, 6), driftPerCandle: -this.randRange(0.022, 0.036), volatility: 0.028, volumeBoost: 0.6 },
-        { phase: 'rebound', candles: this.randInt(7, 9), driftPerCandle: this.randRange(0.036, 0.056), volatility: 0.034, volumeBoost: 0.84 },
-        { phase: 'consolidation', candles: this.randInt(3, 5), driftPerCandle: this.randRange(-0.004, 0.012), volatility: 0.024, volumeBoost: 0.5 },
-        { phase: 'parabolic', candles: this.randInt(7, 9), driftPerCandle: this.randRange(0.048, 0.078), volatility: 0.044, volumeBoost: 0.98 },
-        { phase: 'divergence', candles: this.randInt(3, 4), driftPerCandle: this.randRange(-0.01, 0.012), volatility: 0.058, volumeBoost: 1.0 },
-        { phase: 'crash', candles: this.randInt(7, 9), driftPerCandle: -this.randRange(0.052, 0.084), volatility: 0.042, volumeBoost: 0.95 },
-      );
-    }
-
     segs.push(
-      { phase: 'consolidation', candles: this.randInt(3, 5), driftPerCandle: this.randRange(-0.005, 0.01), volatility: 0.022, volumeBoost: 0.45 },
-      { phase: 'rebound', candles: this.randInt(6, 9), driftPerCandle: this.randRange(0.034, 0.054), volatility: 0.034, volumeBoost: 0.82 },
-      { phase: 'parabolic', candles: this.randInt(5, 7), driftPerCandle: this.randRange(0.048, 0.078), volatility: 0.044, volumeBoost: 0.98 },
-      { phase: 'divergence', candles: this.randInt(2, 4), driftPerCandle: this.randRange(-0.01, 0.01), volatility: 0.052, volumeBoost: 0.96 },
-      { phase: 'crash', candles: this.randInt(6, 9), driftPerCandle: -this.randRange(0.05, 0.082), volatility: 0.042, volumeBoost: 0.94 },
-      { phase: 'rebound', candles: this.randInt(6, 8), driftPerCandle: this.randRange(0.024, 0.044), volatility: 0.03, volumeBoost: 0.72 },
-      { phase: 'consolidation', candles: this.randInt(4, 6), driftPerCandle: this.randRange(-0.01, 0.01), volatility: 0.022, volumeBoost: 0.45 },
+      { phase: 'parabolic', candles: this.randInt(6, 8), driftPerCandle: this.randRange(0.042, 0.066), volatility: 0.042, volumeBoost: 0.96 },
+      { phase: 'divergence', candles: this.randInt(3, 4), driftPerCandle: this.randRange(-0.01, 0.01), volatility: 0.054, volumeBoost: 1.0 },
+      { phase: 'crash', candles: this.randInt(8, 11), driftPerCandle: -this.randRange(0.052, 0.08), volatility: 0.044, volumeBoost: 0.98 },
+      { phase: 'consolidation', candles: this.randInt(5, 7), driftPerCandle: this.randRange(-0.008, 0.008), volatility: 0.026, volumeBoost: 0.5 },
+      { phase: 'rebound', candles: this.randInt(7, 10), driftPerCandle: this.randRange(0.03, 0.046), volatility: 0.034, volumeBoost: 0.82 },
+      { phase: 'parabolic', candles: this.randInt(6, 8), driftPerCandle: this.randRange(0.044, 0.068), volatility: 0.044, volumeBoost: 0.98 },
+      { phase: 'divergence', candles: this.randInt(3, 4), driftPerCandle: -0.006, volatility: 0.056, volumeBoost: 1.0 },
+      { phase: 'crash', candles: this.randInt(9, 12), driftPerCandle: -this.randRange(0.054, 0.082), volatility: 0.046, volumeBoost: 0.98 },
+      { phase: 'rebound', candles: this.randInt(7, 9), driftPerCandle: this.randRange(0.022, 0.036), volatility: 0.032, volumeBoost: 0.74 },
+      { phase: 'crash', candles: this.randInt(8, 12), driftPerCandle: -this.randRange(0.032, 0.052), volatility: 0.038, volumeBoost: 0.86 },
+      { phase: 'consolidation', candles: 16, driftPerCandle: -0.004, volatility: 0.024, volumeBoost: 0.5 },
     );
-
     return segs;
+  }
+
+  private buildClassicPatterns(): MarketPatternEvent[] {
+    return [
+      { kind: 'fakeout', startCandle: this.randInt(14, 22), lureCandles: this.rng() < 0.5 ? 2 : 3 },
+      { kind: 'pinbar', startCandle: this.randInt(36, 48), spikeDepth: this.randRange(0.075, 0.115) },
+      { kind: 'fakeout', startCandle: this.randInt(68, 78), lureCandles: 2 },
+      { kind: 'pinbar', startCandle: this.randInt(96, 108), spikeDepth: this.randRange(0.07, 0.11) },
+    ];
   }
 
   private getCurrentSegment(): PhaseSegment {
     if (this.segIdx >= this.segments.length) {
       if (this.activeScenario) {
-        // Gentle tail consolidation if scenario candles finish slightly early
         return {
           phase: 'consolidation',
           candles: 10,
@@ -347,42 +461,141 @@ export class MonsterMarket {
     return this.segments[this.segIdx];
   }
 
-  private startNextCandle(openPrice: number): void {
+  private checkLaggedNewsPreMove(): void {
+    if (this.isDemo) return;
+    const elapsed = this.roundCandlesElapsed;
+    for (const spec of this.scheduledNewsEvents) {
+      if (
+        spec.newsKind === 'lagged' &&
+        spec.leadCandles &&
+        spec.leadCandles > 0 &&
+        spec.leadDriftPerCandle !== undefined &&
+        !this.triggeredPreMoveIds.has(spec.id) &&
+        elapsed >= spec.triggerCandle - spec.leadCandles &&
+        elapsed < spec.triggerCandle
+      ) {
+        this.triggeredPreMoveIds.add(spec.id);
+        this.newsShock = {
+          remainingCandles: spec.leadCandles,
+          driftPerCandle: spec.leadDriftPerCandle,
+          volatility: Math.max(0.032, spec.impactVolatility * 0.85),
+          volumeBoost: Math.max(0.88, spec.impactVolumeBoost * 0.92),
+        };
+        break;
+      }
+    }
+  }
+
+  private resolveOvernightGapPct(atCandle: number): number {
+    const scripted = this.scriptedGaps.find((g) => g.atCandle === atCandle);
+    if (scripted) {
+      // Tiny deterministic jitter (±0.8%) around scripted historical gap while keeping signature direction
+      const jitter = this.randRange(-0.008, 0.008);
+      const val = scripted.gapPct + jitter;
+      return Math.max(-0.135, Math.min(0.135, val));
+    }
+
+    // Procedural gap (±4% ~ ±13%) lightly informed by upcoming segment, with real-market unpredictability
+    const seg = this.getCurrentSegment();
+    let upProb = 0.48;
+    if (seg.driftPerCandle > 0.015) upProb = 0.62;
+    else if (seg.driftPerCandle < -0.015) upProb = 0.34;
+    const dir = this.rng() < upProb ? 1 : -1;
+    const mag = this.randRange(0.042, 0.128);
+    return dir * mag;
+  }
+
+  private startNextCandle(openPrice: number, isGapOpen: boolean): void {
+    this.checkLaggedNewsPreMove();
+
     const seg = this.getCurrentSegment();
     const minFloor = this.basePrice * this.priceFloorRatio;
-    const softFloor = this.basePrice * Math.max(this.priceFloorRatio * 1.4, 0.4);
+    const softFloor = this.basePrice * Math.max(this.priceFloorRatio * 1.4, 0.38);
     const softCeiling = this.basePrice * this.priceCeilingRatio;
 
     let effectiveDrift = seg.driftPerCandle;
     let effectiveVol = seg.volatility;
     let effectiveVolBoost = seg.volumeBoost;
     let effectivePhase = seg.phase;
+    let pinbarSpikeDepth = 0;
 
+    // 1. Check if a scripted/procedural fakeout or pinbar triggers on this round candle
+    if (!this.isDemo && !this.activeFakeout) {
+      const elapsed = this.roundCandlesElapsed;
+      for (const pat of this.patterns) {
+        const key = `${pat.kind}-${pat.startCandle}`;
+        if (!this.triggeredPatternKeys.has(key) && elapsed === pat.startCandle) {
+          this.triggeredPatternKeys.add(key);
+          if (pat.kind === 'fakeout') {
+            this.activeFakeout = {
+              startCandle: elapsed,
+              lureCandles: pat.lureCandles ?? 2,
+              dumpCandles: 2,
+              stepIndex: 0,
+            };
+          } else if (pat.kind === 'pinbar') {
+            pinbarSpikeDepth = Math.max(0.06, Math.min(0.125, pat.spikeDepth ?? 0.095));
+          }
+          break;
+        }
+      }
+    }
+
+    // 2. Apply active fakeout override (lure 2-3 small green candles, then 2 heavy red dump candles)
+    let forcedPatternDrift: number | null = null;
+    if (this.activeFakeout) {
+      const fo = this.activeFakeout;
+      if (fo.stepIndex < fo.lureCandles) {
+        forcedPatternDrift = this.randRange(0.022, 0.036);
+        effectivePhase = 'rally';
+        effectiveVol = 0.018;
+        effectiveVolBoost = 0.72;
+      } else {
+        forcedPatternDrift = -this.randRange(0.048, 0.068);
+        effectivePhase = 'crash';
+        effectiveVol = 0.034;
+        effectiveVolBoost = 1.0;
+      }
+      fo.stepIndex += 1;
+      if (fo.stepIndex >= fo.lureCandles + fo.dumpCandles) {
+        this.activeFakeout = null;
+      }
+    }
+
+    // 3. Apply news shock override (highest priority after fakeout dump)
     if (this.newsShock && this.newsShock.remainingCandles > 0) {
       effectiveDrift = this.newsShock.driftPerCandle;
       effectiveVol = Math.max(effectiveVol, this.newsShock.volatility);
       effectiveVolBoost = Math.max(effectiveVolBoost, this.newsShock.volumeBoost);
       effectivePhase = effectiveDrift >= 0 ? 'parabolic' : 'crash';
+      forcedPatternDrift = null;
       this.newsShock.remainingCandles -= 1;
       if (this.newsShock.remainingCandles <= 0) {
         this.newsShock = null;
       }
     }
 
-    let drift = effectiveDrift + this.randRange(-effectiveVol * 0.58, effectiveVol * 0.58);
-
-    // Occasional counter-trend tease candle (skip during news shock for crisp impact)
-    if (!this.newsShock) {
-      if (effectivePhase === 'rally' && this.rng() < 0.14) {
-        drift = -this.randRange(0.008, 0.02);
-      } else if (effectivePhase === 'crash' && this.rng() < 0.12 && this.priceFloorRatio > 0.15) {
-        drift = this.randRange(0.008, 0.022);
-      } else if (effectivePhase === 'divergence') {
-        drift = (this.rng() < 0.5 ? 1 : -1) * this.randRange(0.015, 0.042);
+    let drift: number;
+    if (pinbarSpikeDepth > 0) {
+      // Washout pinbar closes positive after plunging deeply intraday!
+      drift = this.randRange(0.008, 0.026);
+      effectiveVolBoost = Math.max(effectiveVolBoost, 0.96);
+    } else if (forcedPatternDrift !== null) {
+      drift = forcedPatternDrift;
+    } else {
+      drift = effectiveDrift + this.randRange(-effectiveVol * 0.58, effectiveVol * 0.58);
+      if (!this.newsShock) {
+        if (effectivePhase === 'rally' && this.rng() < 0.16) {
+          drift = -this.randRange(0.008, 0.022);
+        } else if (effectivePhase === 'crash' && this.rng() < 0.12 && this.priceFloorRatio > 0.15) {
+          drift = this.randRange(0.008, 0.022);
+        } else if (effectivePhase === 'divergence') {
+          drift = (this.rng() < 0.5 ? 1 : -1) * this.randRange(0.015, 0.042);
+        }
       }
     }
 
-    // Soft guardrails (respect deep crash scenarios like LUNA -95% and Luckin -80%)
+    // Soft guardrails
     if (openPrice < softFloor && drift < 0 && this.priceFloorRatio >= 0.2) {
       drift *= 0.4;
       if (openPrice < minFloor * 1.15) drift = this.randRange(0.022, 0.05);
@@ -402,7 +615,10 @@ export class MonsterMarket {
           ? 1.15
           : 0.82;
     const highOvershoot = bodyHi * (this.rng() * effectiveVol * wickMult);
-    const lowOvershoot = bodyLo * (this.rng() * effectiveVol * wickMult);
+    const lowOvershoot =
+      pinbarSpikeDepth > 0
+        ? openPrice * pinbarSpikeDepth
+        : bodyLo * (this.rng() * effectiveVol * wickMult);
 
     this.plan = {
       open: openPrice,
@@ -411,11 +627,12 @@ export class MonsterMarket {
       lowOvershoot,
       phase: effectivePhase,
       volumeBase: Math.min(1, effectiveVolBoost * this.randRange(0.68, 1.15)),
-      midPeakAt: this.randRange(0.22, 0.58),
-      midTroughAt: this.randRange(0.42, 0.82),
+      midPeakAt: pinbarSpikeDepth > 0 ? 0.82 : this.randRange(0.22, 0.58),
+      midTroughAt: pinbarSpikeDepth > 0 ? 0.36 : this.randRange(0.42, 0.82),
       wobblePhase: this.randRange(0, Math.PI * 2),
       wobbleFreq: this.randRange(8, 16),
       wobbleAmp: openPrice * effectiveVol * this.randRange(0.18, 0.34),
+      pinbarSpikeDepth,
     };
 
     const nextIndex = this.candles.length > 0 ? this.candles[this.candles.length - 1].index + 1 : 0;
@@ -427,6 +644,8 @@ export class MonsterMarket {
       close: openPrice,
       volume: this.plan.volumeBase * 0.25,
       phase: effectivePhase,
+      isPinbar: pinbarSpikeDepth > 0,
+      isGapOpen,
     };
 
     this.segRemaining -= 1;
@@ -438,15 +657,56 @@ export class MonsterMarket {
     }
   }
 
-  public step(dt: number): {
-    candleClosed: boolean;
-    price: number;
-    prevPrice: number;
-    roundComplete: boolean;
-  } {
+  public step(dt: number): MarketStepResult {
     const prevPrice = this.currentCandle.close;
-    let candleClosed = false;
 
+    // Handle active 0.5s overnight market close halt
+    if (!this.isDemo && this.overnightPauseRemaining > 0) {
+      this.overnightPauseRemaining = Math.max(0, this.overnightPauseRemaining - dt);
+      if (this.overnightPauseRemaining > 0) {
+        return {
+          candleClosed: false,
+          price: prevPrice,
+          prevPrice,
+          roundComplete: false,
+          overnightCloseStarted: false,
+          overnightGapOpened: null,
+        };
+      }
+
+      // Overnight auction complete! Open next day with an explicit price gap!
+      const atCandle = this.pendingOvernightAtCandle ?? this.roundCandlesElapsed;
+      this.pendingOvernightAtCandle = null;
+      this.currentDay = Math.min(MonsterMarket.TOTAL_DAYS, this.currentDay + 1);
+
+      const gapPctRaw = this.resolveOvernightGapPct(atCandle);
+      const minFloor = this.basePrice * this.priceFloorRatio;
+      const maxCeil = this.basePrice * this.priceCeilingRatio;
+      const openPrice = Math.max(minFloor, Math.min(maxCeil, prevPrice * (1 + gapPctRaw)));
+      const actualGapPct = prevPrice > 0 ? (openPrice - prevPrice) / prevPrice : gapPctRaw;
+
+      this.startNextCandle(openPrice, true);
+
+      const gapMarker: OvernightGapMarker = {
+        day: this.currentDay,
+        candleIndex: this.currentCandle.index,
+        prevClose: prevPrice,
+        openPrice,
+        gapPct: actualGapPct,
+      };
+      this.overnightGaps.push(gapMarker);
+
+      return {
+        candleClosed: false,
+        price: openPrice,
+        prevPrice,
+        roundComplete: false,
+        overnightCloseStarted: false,
+        overnightGapOpened: gapMarker,
+      };
+    }
+
+    let candleClosed = false;
     this.candleProgress += dt / MonsterMarket.CANDLE_DURATION;
 
     if (this.candleProgress >= 1) {
@@ -474,25 +734,56 @@ export class MonsterMarket {
           price: this.currentCandle.close,
           prevPrice,
           roundComplete: true,
+          overnightCloseStarted: false,
+          overnightGapOpened: null,
         };
       }
 
-      this.startNextCandle(this.currentCandle.close);
+      // Check if this candle closes a trading day (30 / 60 / 90)
+      if (
+        !this.isDemo &&
+        (MonsterMarket.DAY_CLOSE_CANDLES as readonly number[]).includes(this.roundCandlesElapsed) &&
+        this.roundCandlesElapsed < this.roundTotalCandles
+      ) {
+        this.candleProgress = 0;
+        this.overnightPauseRemaining = MonsterMarket.OVERNIGHT_PAUSE_SEC;
+        this.pendingOvernightAtCandle = this.roundCandlesElapsed;
+        return {
+          candleClosed: true,
+          price: this.currentCandle.close,
+          prevPrice,
+          roundComplete: false,
+          overnightCloseStarted: true,
+          overnightGapOpened: null,
+        };
+      }
+
+      this.startNextCandle(this.currentCandle.close, false);
     }
 
     const t = Math.min(1, Math.max(0, this.candleProgress));
     const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
     let price = this.plan.open + (this.plan.targetClose - this.plan.open) * eased;
 
-    const peakBell = Math.exp(-Math.pow((t - this.plan.midPeakAt) / 0.16, 2));
-    const troughBell = Math.exp(-Math.pow((t - this.plan.midTroughAt) / 0.16, 2));
-    const jitter =
-      Math.sin(t * this.plan.wobbleFreq + this.plan.wobblePhase) *
-      this.plan.wobbleAmp *
-      Math.sin(t * Math.PI);
+    if (this.plan.pinbarSpikeDepth > 0) {
+      // Sharp washout pinbar: plunges fast around t=0.36 to full spikeDepth, then snaps right back!
+      const spikeBell = Math.exp(-Math.pow((t - this.plan.midTroughAt) / 0.13, 2));
+      const reboundPeak = Math.exp(-Math.pow((t - this.plan.midPeakAt) / 0.14, 2));
+      price += reboundPeak * this.plan.highOvershoot * 0.5 - spikeBell * this.plan.lowOvershoot;
+    } else {
+      const peakBell = Math.exp(-Math.pow((t - this.plan.midPeakAt) / 0.16, 2));
+      const troughBell = Math.exp(-Math.pow((t - this.plan.midTroughAt) / 0.16, 2));
+      const jitter =
+        Math.sin(t * this.plan.wobbleFreq + this.plan.wobblePhase) *
+        this.plan.wobbleAmp *
+        Math.sin(t * Math.PI);
+      price +=
+        peakBell * this.plan.highOvershoot * 0.72 -
+        troughBell * this.plan.lowOvershoot * 0.72 +
+        jitter;
+    }
 
-    price += peakBell * this.plan.highOvershoot * 0.72 - troughBell * this.plan.lowOvershoot * 0.72 + jitter;
-    price = Math.max(this.basePrice * Math.min(0.18, this.priceFloorRatio * 0.9), price);
+    price = Math.max(this.basePrice * Math.min(0.12, this.priceFloorRatio * 0.85), price);
 
     this.currentCandle.close = price;
     if (price > this.currentCandle.high) this.currentCandle.high = price;
@@ -504,6 +795,8 @@ export class MonsterMarket {
       price,
       prevPrice,
       roundComplete: false,
+      overnightCloseStarted: false,
+      overnightGapOpened: null,
     };
   }
 
@@ -513,6 +806,58 @@ export class MonsterMarket {
 
   public getStockPct(price = this.currentCandle.close): number {
     return (price - this.basePrice) / this.basePrice;
+  }
+
+  /** Seconds until the next trading-day close (returns null if > 2.5s away, in demo, on last day, or already halted) */
+  public getPreCloseWarningSec(): number | null {
+    if (this.isDemo || this.overnightPauseRemaining > 0) return null;
+    const elapsedExact = this.roundCandlesElapsed + this.candleProgress;
+    for (const boundary of MonsterMarket.DAY_CLOSE_CANDLES) {
+      if (boundary > elapsedExact && boundary < this.roundTotalCandles) {
+        const sec = (boundary - elapsedExact) * MonsterMarket.CANDLE_DURATION;
+        return sec <= MonsterMarket.PRE_CLOSE_WARN_SEC ? sec : null;
+      }
+    }
+    return null;
+  }
+
+  /** Peak-to-current drop percentage over recent ~1.5s window (used for waterfall slippage & limit-down detection) */
+  public getRecentDropPct(windowSec = 1.5): number {
+    const lookbackCandles = Math.max(2, Math.ceil(windowSec / MonsterMarket.CANDLE_DURATION));
+    const start = Math.max(0, this.candles.length - lookbackCandles);
+    let maxP = Math.max(this.currentCandle.open, this.currentCandle.high);
+    for (let i = start; i < this.candles.length; i++) {
+      if (this.candles[i].high > maxP) maxP = this.candles[i].high;
+    }
+    if (maxP <= 0) return 0;
+    return Math.max(0, (maxP - this.currentCandle.close) / maxP);
+  }
+
+  /** Single-candle sharp drop rate */
+  public getCurrentCandleDropPct(): number {
+    if (this.currentCandle.open <= 0) return 0;
+    return Math.max(0, (this.currentCandle.open - this.currentCandle.close) / this.currentCandle.open);
+  }
+
+  /** Extreme panic limit-down threshold check */
+  public isLimitDownPanic(): boolean {
+    const drop15s = this.getRecentDropPct(1.5);
+    const candleDrop = this.getCurrentCandleDropPct();
+    if (drop15s >= 0.082) return true;
+    if (drop15s >= 0.058 && (this.currentCandle.phase === 'crash' || candleDrop >= 0.04)) {
+      return true;
+    }
+    return false;
+  }
+
+  public isCurrentCandlePinbar(): boolean {
+    return Boolean(this.currentCandle.isPinbar);
+  }
+
+  public getActiveFakeoutPhase(): 'lure' | 'dump' | null {
+    if (!this.activeFakeout) return null;
+    // Note: stepIndex has already been incremented for the current candle in startNextCandle
+    return this.activeFakeout.stepIndex <= this.activeFakeout.lureCandles ? 'lure' : 'dump';
   }
 
   public getRecentDrawdownPct(lookback = 18): number {
@@ -532,8 +877,11 @@ export class MonsterMarket {
 
   public getRemainingSeconds(): number {
     if (this.isDemo) return this.roundTotalCandles * MonsterMarket.CANDLE_DURATION;
-    const remCandles = Math.max(0, this.roundTotalCandles - (this.roundCandlesElapsed + this.candleProgress));
-    return remCandles * MonsterMarket.CANDLE_DURATION;
+    const remCandles = Math.max(
+      0,
+      this.roundTotalCandles - (this.roundCandlesElapsed + this.candleProgress),
+    );
+    return remCandles * MonsterMarket.CANDLE_DURATION + this.overnightPauseRemaining;
   }
 
   /** Returns the full set of round candles (including the live candle) for poster thumbnail */

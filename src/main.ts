@@ -35,6 +35,7 @@ function formatTimestamp(ts: number): string {
 
 const SWIPE_3X_PX = 38;
 const SWIPE_5X_PX = 88;
+const LOCK_RING_CIRCUMFERENCE = 2 * Math.PI * 52; // ~326.73
 
 function bootstrap(): void {
   const viewport = byId<HTMLDivElement>('viewport');
@@ -51,21 +52,28 @@ function bootstrap(): void {
   // Top HUD
   const clueChip = byId<HTMLSpanElement>('clueChip');
   const assetValue = byId<HTMLDivElement>('assetValue');
+  const dayBadge = byId<HTMLSpanElement>('dayBadge');
   const statusText = byId<HTMLSpanElement>('statusText');
   const progressTrack = byId<HTMLDivElement>('progressTrack');
   const progressFill = byId<HTMLDivElement>('progressFill');
   const topBannerLayer = byId<HTMLDivElement>('topBannerLayer');
   const calloutLayer = byId<HTMLDivElement>('calloutLayer');
 
-  // Breaking News Banner
+  // Breaking News Banner & Overnight Overlays
   const newsBanner = byId<HTMLDivElement>('newsBanner');
   const newsTag = byId<HTMLSpanElement>('newsTag');
   const newsTimer = byId<HTMLSpanElement>('newsTimer');
   const newsHeadline = byId<HTMLDivElement>('newsHeadline');
   const newsCountdownFill = byId<HTMLDivElement>('newsCountdownFill');
+  const preCloseBanner = byId<HTMLDivElement>('preCloseBanner');
+  const preCloseTimer = byId<HTMLSpanElement>('preCloseTimer');
+  const overnightVeil = byId<HTMLDivElement>('overnightVeil');
+  const overnightSub = byId<HTMLDivElement>('overnightSub');
 
-  // Bottom Control & Leverage Rail
+  // Bottom Control, Lock Ring & Leverage Rail
   const holdBtnWrap = byId<HTMLDivElement>('holdBtnWrap');
+  const lockRingSvg = document.getElementById('lockRingSvg') as SVGSVGElement | null;
+  const lockRingProgress = document.getElementById('lockRingProgress') as SVGCircleElement | null;
   const leverageRail = byId<HTMLDivElement>('leverageRail');
   const leverageRailFill = byId<HTMLDivElement>('leverageRailFill');
   const leverageNodes = Array.from(leverageRail.querySelectorAll<HTMLDivElement>('.leverage-node'));
@@ -101,6 +109,8 @@ function bootstrap(): void {
   const statBestTrade = byId<HTMLSpanElement>('statBestTrade');
   const statMaxDodged = byId<HTMLSpanElement>('statMaxDodged');
   const statMaxLeverage = byId<HTMLSpanElement>('statMaxLeverage');
+  const statRealityDrag = byId<HTMLSpanElement>('statRealityDrag');
+  const statRealityBreakdown = byId<HTMLSpanElement>('statRealityBreakdown');
   const btnPlayAgain = byId<HTMLButtonElement>('btnPlayAgain');
   const btnSavePoster = byId<HTMLButtonElement>('btnSavePoster');
   const btnCopyShare = byId<HTMLButtonElement>('btnCopyShare');
@@ -134,6 +144,12 @@ function bootstrap(): void {
       window.setTimeout(() => el.remove(), 350);
     });
     stickyCallouts.clear();
+  };
+
+  const clearAllOverlays = () => {
+    clearStickyCallouts();
+    calloutLayer.innerHTML = '';
+    topBannerLayer.innerHTML = '';
   };
 
   const triggerAtmosphere = (
@@ -183,11 +199,11 @@ function bootstrap(): void {
     const pill = document.createElement('div');
     pill.className = `top-pill-badge variant-${variant}`;
     pill.textContent = text;
-    while (topBannerLayer.children.length >= 2) {
+    while (topBannerLayer.children.length >= 1) {
       topBannerLayer.firstElementChild?.remove();
     }
     topBannerLayer.appendChild(pill);
-    window.setTimeout(() => pill.remove(), 2550);
+    window.setTimeout(() => pill.remove(), 2400);
   };
 
   const showCallout = (payload: {
@@ -276,7 +292,6 @@ function bootstrap(): void {
     btnSavePoster.textContent = '保存战绩图';
     btnCopyShare.textContent = '复制战绩';
 
-    // Historical / Daily Reveal Block
     if (summary.scenarioTitle) {
       revealBox.hidden = false;
       revealKicker.textContent =
@@ -294,13 +309,17 @@ function bootstrap(): void {
       revealBox.hidden = true;
     }
 
-    resultTag.textContent = summary.liquidated
-      ? '💥 强平爆仓'
-      : summary.busted
-        ? '爆仓出局'
-        : summary.playMode === 'daily' && summary.dailyDate
-          ? `每日挑战 #${summary.dailyDate}`
-          : '本局结算';
+    resultTag.textContent = summary.pinbarLiquidated
+      ? '💥 插针定点爆破'
+      : summary.overnightLiquidated
+        ? '💥 隔夜跳空穿仓'
+        : summary.liquidated
+          ? '💥 强平爆仓'
+          : summary.busted
+            ? '爆仓出局'
+            : summary.playMode === 'daily' && summary.dailyDate
+              ? `每日挑战 #${summary.dailyDate}`
+              : '本局结算';
     resultTag.classList.toggle('is-liquidated', summary.liquidated);
     resultBeatPill.textContent = `跑赢 ${summary.beatPct}% 散户`;
 
@@ -351,6 +370,19 @@ function bootstrap(): void {
       statMaxLeverage.className = 'stat-val tabular-nums';
     }
 
+    // v3 Reality Friction & Slippage Cost cell
+    const drag = summary.totalRealityDrag ?? 0;
+    const fee = summary.totalFrictionCost ?? 0;
+    const slip = summary.totalSlippageCost ?? 0;
+    statRealityDrag.textContent = drag > 0 ? `-${formatYuan(drag)}` : '¥0';
+    statRealityDrag.className =
+      drag > 0 ? 'stat-val tabular-nums text-amber' : 'stat-val tabular-nums';
+    const overnightSuffix =
+      summary.overnightTradesCount > 0
+        ? ` · 隔夜 ${formatSignedYuan(summary.overnightNetPnl)}`
+        : '';
+    statRealityBreakdown.textContent = `手续费 ${formatYuan(fee)} · 滑点 ${formatYuan(slip)}${overnightSuffix}`;
+
     resultModal.hidden = false;
   };
 
@@ -361,7 +393,6 @@ function bootstrap(): void {
     historySummary.textContent = `历史最高 ${formatYuan(store.bestEquity)} · 共 ${store.totalRounds} 局 · 图鉴 ${unlockedCount}/${totalScenarios}`;
     compendiumTabCount.textContent = `(${unlockedCount}/${totalScenarios})`;
 
-    // Today's Daily Challenge status banner
     const today = getTodayDateKey();
     const todayRec = store.dailyRecords[today];
     if (todayRec?.completed) {
@@ -371,7 +402,6 @@ function bootstrap(): void {
       dailyStatusBar.hidden = true;
     }
 
-    // Tab visibility
     const showRecords = historyTab === 'records';
     tabRecords.classList.toggle('is-active', showRecords);
     tabRecords.setAttribute('aria-selected', showRecords ? 'true' : 'false');
@@ -380,7 +410,6 @@ function bootstrap(): void {
     historyList.hidden = !showRecords;
     compendiumList.hidden = showRecords;
 
-    // 1. Records tab
     historyList.innerHTML = '';
     if (store.records.length === 0) {
       const empty = document.createElement('div');
@@ -393,7 +422,7 @@ function bootstrap(): void {
         row.className = 'history-row';
         const isProfit = r.totalPnl >= 0;
         const levTxt = r.maxLeverageUsed && r.maxLeverageUsed > 1 ? ` · ${r.maxLeverageUsed}x` : '';
-        const dodgedTxt = r.maxDodgedAmount >= 1000 ? ` · 躲过 ${formatYuan(r.maxDodgedAmount)}` : '';
+        const dragTxt = r.totalRealityDrag && r.totalRealityDrag >= 100 ? ` · 摩擦-${formatYuan(r.totalRealityDrag)}` : '';
         const modeTxt =
           r.playMode === 'daily' && r.dailyDate
             ? `每日#${r.dailyDate}`
@@ -417,14 +446,13 @@ function bootstrap(): void {
           row.querySelector('.history-scenario')!.textContent = r.scenarioTitle;
         }
         row.querySelector('.history-meta')!.textContent =
-          `${formatTimestamp(r.timestamp)} · ${modeTxt} · ${r.tradeCount}笔${levTxt}${dodgedTxt}`;
+          `${formatTimestamp(r.timestamp)} · ${modeTxt} · ${r.tradeCount}笔${levTxt}${dragTxt}`;
         row.querySelector('.history-equity')!.textContent = formatYuan(r.finalEquity);
         row.querySelector('.history-ret')!.textContent = formatSignedPct(r.totalReturnPct);
         historyList.appendChild(row);
       }
     }
 
-    // 2. Historical Compendium tab
     compendiumList.innerHTML = '';
     const unlockedSet = new Set(store.unlockedScenarioIds);
     for (const sc of HISTORICAL_SCENARIOS) {
@@ -469,16 +497,21 @@ function bootstrap(): void {
       }
 
       if (hud.mode === 'demo') {
+        dayBadge.hidden = true;
         statusText.textContent = '演示 · 按住下方按钮开一局';
         progressTrack.classList.remove('is-visible');
         progressFill.style.width = '0%';
       } else if (hud.mode === 'playing') {
+        dayBadge.hidden = false;
+        dayBadge.textContent = `Day ${hud.currentDay}/${hud.totalDays}`;
         const secs = Math.ceil(hud.remainingSec);
-        const levTag = hud.holding && hud.leverage > 1 ? ` · ${hud.leverage}x 杠杆` : '';
-        statusText.textContent = `剩余 ${secs}s · 已成交 ${hud.tradeCount} 笔${levTag}`;
+        const levTag = hud.holding && hud.leverage > 1 ? ` · ${hud.leverage}x` : '';
+        statusText.textContent = `剩余 ${secs}s · ${hud.tradeCount}笔${levTag}`;
         progressTrack.classList.add('is-visible');
         progressFill.style.width = `${(hud.progress * 100).toFixed(1)}%`;
       } else {
+        dayBadge.hidden = false;
+        dayBadge.textContent = `Day ${hud.currentDay}/${hud.totalDays}`;
         statusText.textContent = `本局已收盘 · 共成交 ${hud.tradeCount} 笔`;
         progressTrack.classList.add('is-visible');
         progressFill.style.width = '100%';
@@ -496,7 +529,10 @@ function bootstrap(): void {
         newsBanner.className = `news-banner type-${an.spec.tagType} ${an.phase === 'impact' ? 'is-impact' : ''}`;
         if (an.phase === 'countdown') {
           const ratio = Math.max(0, Math.min(1, an.countdownRemaining / an.totalCountdown));
-          newsTimer.textContent = `${an.countdownRemaining.toFixed(1)}s`;
+          newsTimer.textContent =
+            an.spec.newsKind === 'lagged'
+              ? `已抢跑 · ${an.countdownRemaining.toFixed(1)}s`
+              : `${an.countdownRemaining.toFixed(1)}s`;
           newsCountdownFill.style.width = `${(ratio * 100).toFixed(1)}%`;
         } else {
           newsTimer.textContent = an.spec.isTwist ? '反转兑现!' : '盘口异动!';
@@ -507,60 +543,127 @@ function bootstrap(): void {
         lastNewsIdRendered = null;
       }
 
+      // Pre-close 2.5s warning banner sync
+      if (hud.preCloseWarningSec !== null && hud.overnightPauseRemaining <= 0) {
+        preCloseBanner.hidden = false;
+        preCloseBanner.classList.toggle('is-shifted', Boolean(hud.activeNews));
+        preCloseTimer.textContent = `${hud.preCloseWarningSec.toFixed(1)}s`;
+      } else {
+        preCloseBanner.hidden = true;
+      }
+
+      // 0.5s Overnight Auction Halt Veil sync
+      if (hud.overnightPauseRemaining > 0) {
+        overnightVeil.hidden = false;
+        overnightSub.textContent = `Day ${hud.currentDay} 收盘 → Day ${Math.min(hud.totalDays, hud.currentDay + 1)} 集合竞价`;
+      } else {
+        overnightVeil.hidden = true;
+      }
+
+      // Ultra-thin golden 0.9s Lock Countdown Ring sync
+      const showLockRing = hud.holding && hud.lockRemaining > 0 && !hud.pendingSell;
+      if (lockRingSvg && lockRingProgress) {
+        lockRingSvg.classList.toggle('is-visible', showLockRing);
+        if (showLockRing) {
+          const frac = Math.max(0, Math.min(1, hud.lockRemaining / hud.lockTotal));
+          const offset = LOCK_RING_CIRCUMFERENCE * (1 - frac);
+          lockRingProgress.style.strokeDashoffset = `${offset.toFixed(2)}`;
+        }
+      }
+
       // Hold Button & Leverage Aura Sync
       const lev = hud.holding ? hud.leverage : 1;
-      holdBtn.classList.toggle('is-holding', hud.holding);
-      holdBtn.classList.toggle('is-holding-profit', hud.holding && hud.holdingProfit);
-      holdBtn.classList.toggle('is-holding-loss', hud.holding && !hud.holdingProfit);
-      holdBtn.classList.toggle('is-lev-3x', hud.holding && lev === 3);
-      holdBtn.classList.toggle('is-lev-5x', hud.holding && lev === 5);
+      const isQueued = hud.holding && hud.sellQueued && !hud.pendingSell;
+      const isMatching = hud.holding && hud.pendingSell !== null && hud.pendingSell.mode !== 'limit_down';
+      const isLimitDown = hud.holding && hud.pendingSell?.mode === 'limit_down';
+      const isOvernightHalted = hud.overnightPauseRemaining > 0;
+      const canAdjustLeverage = hud.holding && !isQueued && !hud.pendingSell && !isOvernightHalted;
 
-      holdBtnWrap.classList.toggle('is-holding-profit', hud.holding && hud.holdingProfit);
-      holdBtnWrap.classList.toggle('is-holding-loss', hud.holding && !hud.holdingProfit);
-      holdBtnWrap.classList.toggle('is-lev-3x', hud.holding && lev === 3);
-      holdBtnWrap.classList.toggle('is-lev-5x', hud.holding && lev === 5);
+      holdBtn.classList.toggle('is-holding', hud.holding);
+      holdBtn.classList.toggle(
+        'is-holding-profit',
+        hud.holding && hud.holdingProfit && !isQueued && !hud.pendingSell,
+      );
+      holdBtn.classList.toggle(
+        'is-holding-loss',
+        hud.holding && !hud.holdingProfit && !isQueued && !hud.pendingSell,
+      );
+      holdBtn.classList.toggle('is-lev-3x', canAdjustLeverage && lev === 3);
+      holdBtn.classList.toggle('is-lev-5x', canAdjustLeverage && lev === 5);
+      holdBtn.classList.toggle('is-sell-queued', isQueued);
+      holdBtn.classList.toggle('is-matching', isMatching);
+      holdBtn.classList.toggle('is-limit-down', isLimitDown);
+      holdBtn.classList.toggle('is-overnight-halted', isOvernightHalted);
+
+      holdBtnWrap.classList.toggle('is-holding-profit', canAdjustLeverage && hud.holdingProfit);
+      holdBtnWrap.classList.toggle('is-holding-loss', canAdjustLeverage && !hud.holdingProfit);
+      holdBtnWrap.classList.toggle('is-lev-3x', canAdjustLeverage && lev === 3);
+      holdBtnWrap.classList.toggle('is-lev-5x', canAdjustLeverage && lev === 5);
 
       leverageVignette.classList.toggle('is-3x', hud.holding && lev === 3);
       leverageVignette.classList.toggle('is-5x', hud.holding && lev === 5);
 
       // Vertical Leverage Rail Sync
-      leverageRail.classList.toggle('is-visible', hud.holding);
-      leverageRail.classList.toggle('is-lev-3x', hud.holding && lev === 3);
-      leverageRail.classList.toggle('is-lev-5x', hud.holding && lev === 5);
+      leverageRail.classList.toggle('is-visible', canAdjustLeverage);
+      leverageRail.classList.toggle('is-lev-3x', canAdjustLeverage && lev === 3);
+      leverageRail.classList.toggle('is-lev-5x', canAdjustLeverage && lev === 5);
       leverageRailFill.style.height = lev === 5 ? '100%' : lev === 3 ? '58%' : '22%';
       for (const node of leverageNodes) {
         const tier = Number(node.dataset.tier) as LeverageTier;
         node.classList.toggle('is-active', tier === lev);
       }
 
-      if (!hud.holding) {
+      // Button Labels Priority
+      if (isOvernightHalted) {
+        holdBtnMain.textContent = '隔夜休市';
+        holdBtnSub.textContent = hud.holding ? '持仓过夜竞价' : '空仓等待开盘';
+      } else if (isLimitDown) {
+        holdBtnMain.textContent = '跌停排队';
+        holdBtnSub.textContent = `排队中 ${hud.pendingSell!.remaining.toFixed(1)}s`;
+      } else if (isMatching) {
+        holdBtnMain.textContent = '撮合中...';
+        holdBtnSub.textContent =
+          hud.pendingSell!.mode === 'waterfall' ? '急跌高滑点' : '按市价成交';
+      } else if (isQueued) {
+        holdBtnMain.textContent = '已挂卖单';
+        holdBtnSub.textContent = `等锁仓结束 ${hud.lockRemaining.toFixed(1)}s`;
+      } else if (!hud.holding) {
         holdBtnMain.textContent = '按住';
         holdBtnSub.textContent = '买入';
-        holdBtnSub.style.display = '';
+      } else if (hud.lockRemaining > 0) {
+        holdBtnMain.textContent = lev === 5 ? '5x ⚡' : lev === 3 ? '3x 🔥' : '持仓中';
+        holdBtnSub.textContent = `锁仓 ${hud.lockRemaining.toFixed(1)}s`;
       } else if (lev === 5) {
         holdBtnMain.textContent = '5x ⚡';
         holdBtnSub.textContent = '狂暴杠杆';
-        holdBtnSub.style.display = '';
       } else if (lev === 3) {
         holdBtnMain.textContent = '3x 🔥';
         holdBtnSub.textContent = '杠杆持仓';
-        holdBtnSub.style.display = '';
       } else {
         holdBtnMain.textContent = '持仓中';
         holdBtnSub.textContent = '↑ 上滑加杠杆';
-        holdBtnSub.style.display = '';
       }
 
       controlHint.classList.toggle('is-holding', hud.holding);
-      controlHintText.textContent = hud.holding
-        ? lev > 1
-          ? `松手卖出 · 下滑可降杠杆 (${lev}x)`
-          : '松手卖出 · 上滑开 3x / 5x 杠杆'
-        : '按住满仓 · 上滑开 3x/5x 杠杆 · 松手卖出';
+      if (isLimitDown) {
+        controlHintText.textContent = '跌停封死排队卖出中 · 撬板瞬间按市价成交';
+      } else if (isQueued) {
+        controlHintText.textContent = '已挂卖单 · 0.9s 锁仓结束自动触发卖出撮合';
+      } else if (isMatching) {
+        controlHintText.textContent = '卖单撮合确认中 · 急跌将产生真实滑点';
+      } else if (hud.holding) {
+        controlHintText.textContent =
+          lev > 1
+            ? `松手卖出 · 下滑可降杠杆 (${lev}x)`
+            : '松手卖出 · 上滑开 3x / 5x 杠杆';
+      } else {
+        controlHintText.textContent = '0.25% 交易摩擦 · 0.9s 锁仓 · 上滑开 3x/5x 杠杆';
+      }
     },
     onTopBanner: showTopBanner,
     onCallout: showCallout,
     onClearStickyCallouts: clearStickyCallouts,
+    onClearAllOverlays: clearAllOverlays,
     onAtmosphere: triggerAtmosphere,
     onRoundEnded: (summary, posterData) => {
       renderResultModal(summary, posterData);
@@ -619,7 +722,7 @@ function bootstrap(): void {
 
   holdBtn.addEventListener('pointermove', (e) => {
     if (activePointerId === null || e.pointerId !== activePointerId) return;
-    if (!game.isHolding()) return;
+    if (!game.isActiveFingerHoldAllowed()) return;
     e.preventDefault();
     const dy = pressStartY - e.clientY; // positive when sliding UP
     const targetTier: LeverageTier = dy >= SWIPE_5X_PX ? 5 : dy >= SWIPE_3X_PX ? 3 : 1;
@@ -667,12 +770,12 @@ function bootstrap(): void {
       game.pressHold();
     } else if (
       (e.code === 'KeyW' || e.code === 'ArrowUp' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') &&
-      game.isHolding()
+      game.isActiveFingerHoldAllowed()
     ) {
       e.preventDefault();
       if (e.repeat) return;
       game.stepLeverage(1);
-    } else if ((e.code === 'KeyS' || e.code === 'ArrowDown') && game.isHolding()) {
+    } else if ((e.code === 'KeyS' || e.code === 'ArrowDown') && game.isActiveFingerHoldAllowed()) {
       e.preventDefault();
       if (e.repeat) return;
       game.stepLeverage(-1);
@@ -721,7 +824,6 @@ function bootstrap(): void {
       await navigator.clipboard.writeText(text);
       btnCopyShare.textContent = '已复制战绩 ✓';
     } catch {
-      // Fallback textarea copy
       const ta = document.createElement('textarea');
       ta.value = text;
       ta.style.position = 'fixed';
@@ -850,36 +952,57 @@ function bootstrap(): void {
 
   // Verification & automation hooks
   (window as unknown as Record<string, unknown>).__HOLD_ALL_IN__ = {
-    getState: () => ({
-      mode: game.getMode(),
-      playMode: game.getPlayMode(),
-      holding: game.isHolding(),
-      leverage: game.getCurrentLeverage(),
-      liquidationPrice: game.getLiquidationPrice(),
-      candles: game.market.candles.length,
-      roundElapsed: game.market.roundCandlesElapsed,
-      price: game.market.getCurrentPrice(),
-      stockPct: game.market.getStockPct(),
-      scenarioId: game.getActiveScenario()?.id ?? null,
-      activeNews: game.getActiveNews()
-        ? {
-            id: game.getActiveNews()!.spec.id,
-            phase: game.getActiveNews()!.phase,
-            countdownRemaining: game.getActiveNews()!.countdownRemaining,
-            headline: game.getActiveNews()!.spec.headline,
-          }
-        : null,
-      lastSummary: game.lastSummary,
-    }),
+    getState: () => {
+      const pos = game.getPositionSnapshot();
+      const reality = game.getRealityStats();
+      return {
+        mode: game.getMode(),
+        playMode: game.getPlayMode(),
+        holding: game.isHolding(),
+        leverage: game.getCurrentLeverage(),
+        liquidationPrice: game.getLiquidationPrice(),
+        candles: game.market.candles.length,
+        roundElapsed: game.market.roundCandlesElapsed,
+        price: game.market.getCurrentPrice(),
+        stockPct: game.market.getStockPct(),
+        scenarioId: game.getActiveScenario()?.id ?? null,
+        totalScenarios: HISTORICAL_SCENARIOS.length,
+        currentDay: game.market.currentDay,
+        overnightPauseRemaining: game.market.overnightPauseRemaining,
+        preCloseWarningSec: game.market.getPreCloseWarningSec(),
+        overnightGaps: game.market.overnightGaps,
+        lockRemaining: pos?.lockRemaining ?? 0,
+        sellQueued: pos?.sellQueued ?? false,
+        pendingSell: pos?.pendingSell ? { ...pos.pendingSell } : null,
+        isLimitDownPanic: game.market.isLimitDownPanic(),
+        recentDrop15s: game.market.getRecentDropPct(1.5),
+        activeFakeoutPhase: game.market.getActiveFakeoutPhase(),
+        isPinbar: game.market.isCurrentCandlePinbar(),
+        ...reality,
+        activeNews: game.getActiveNews()
+          ? {
+              id: game.getActiveNews()!.spec.id,
+              newsKind: game.getActiveNews()!.spec.newsKind,
+              tagLabel: game.getActiveNews()!.spec.tagLabel,
+              phase: game.getActiveNews()!.phase,
+              countdownRemaining: game.getActiveNews()!.countdownRemaining,
+              headline: game.getActiveNews()!.spec.headline,
+            }
+          : null,
+        lastSummary: game.lastSummary,
+      };
+    },
     setPlayMode: (m: PlayMode) => game.setPlayMode(m),
     startNewRound: () => game.startNewRound(false),
+    selectScenario: (id: string) => game.selectScenarioForTesting(id),
     pressHold: () => game.pressHold(),
     releaseHold: () => game.releaseHold(),
     setLeverage: (tier: LeverageTier) => game.setLeverage(tier),
-    fastForwardSeconds: (sec: number) => {
-      const steps = Math.ceil(sec / 0.05);
+    fastForwardSeconds: (sec: number, stepSec = 0.05) => {
+      const steps = Math.max(1, Math.ceil(sec / stepSec));
+      const dt = sec / steps;
       for (let i = 0; i < steps; i++) {
-        game.update(0.05, performance.now());
+        game.update(dt, performance.now());
       }
     },
     renderPosterPreviewDataUrl: () => {

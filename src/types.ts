@@ -13,7 +13,11 @@ export type MarketPhase =
   | 'crash'
   | 'rebound';
 
-export type NewsTagType = 'bear' | 'bull' | 'flash' | 'rumor';
+export type NewsTagType = 'bear' | 'bull' | 'flash' | 'rumor' | 'lagged';
+
+export type NewsKind = 'lagged' | 'rumor' | 'flash';
+
+export type SellOrderMode = 'normal' | 'waterfall' | 'limit_down';
 
 export interface Candle {
   index: number;
@@ -23,6 +27,8 @@ export interface Candle {
   close: number;
   volume: number;
   phase: MarketPhase;
+  isPinbar?: boolean;
+  isGapOpen?: boolean;
 }
 
 export interface PhaseSegment {
@@ -33,16 +39,51 @@ export interface PhaseSegment {
   volumeBoost: number;
 }
 
+export interface OvernightGapSpec {
+  /** Round candle boundary where overnight close occurs (30 / 60 / 90) */
+  atCandle: number;
+  /** Signed gap percentage (e.g. -0.105 for -10.5% low open, +0.092 for +9.2% high open) */
+  gapPct: number;
+  /** Optional short flavor note */
+  note?: string;
+}
+
+export interface OvernightGapMarker {
+  day: number; // 2, 3, 4
+  candleIndex: number; // absolute candle index of first candle of the new day
+  prevClose: number;
+  openPrice: number;
+  gapPct: number;
+}
+
+export interface MarketPatternEvent {
+  kind: 'fakeout' | 'pinbar';
+  /** Round candle index when this pattern begins */
+  startCandle: number;
+  /** For pinbar: downward wick depth ratio (0.06..0.12) */
+  spikeDepth?: number;
+  /** For fakeout: lure candle count (2 or 3) */
+  lureCandles?: number;
+}
+
 export interface NewsEventSpec {
   id: string;
-  /** Round candle index when the news banner slides in (1.5s before impact) */
+  /** Round candle index when the news banner slides in */
   triggerCandle: number;
+  /** Real market news category: ~40% lagged (insider front-run), ~30% rumor, ~30% flash */
+  newsKind: NewsKind;
   tagType: NewsTagType;
-  /** Visual tag badge, e.g. 🔴 突发利空 / 🟢 突发消息 / ⚡ 盘中急电 / 🟡 小道消息 */
+  /** Visual tag badge: 📡 延迟快讯 / 🟡 市场小作文 / ⚡ 盘中急电 */
   tagLabel: string;
   /** Short punchy headline — NEVER mentions real company/ticker names */
   headline: string;
-  /** ~30% anti-pattern / twist events */
+  /** Countdown seconds before shock (lagged: 0.35-0.55s, rumor: 1.0s, flash: 0.8-1.0s) */
+  countdownSec?: number;
+  /** For lagged news: how many candles BEFORE banner the insider move starts (1..2) */
+  leadCandles?: number;
+  /** For lagged news: signed drift per candle during the insider front-run */
+  leadDriftPerCandle?: number;
+  /** Anti-pattern / twist events (~50% of rumors, or exhaustion reversal on lagged news) */
   isTwist: boolean;
   /** Dramatic callout shown on impact when isTwist is true */
   twistCallout?: string;
@@ -79,6 +120,10 @@ export interface HistoricalScenario {
   priceCeilingRatio: number;
   segments: PhaseSegment[];
   newsEvents: NewsEventSpec[];
+  /** Optional scripted overnight gaps at day boundaries (30 / 60 / 90) */
+  overnightGaps?: OvernightGapSpec[];
+  /** Optional scripted fakeouts and washout pinbars */
+  patterns?: MarketPatternEvent[];
 }
 
 export interface TradeMarker {
@@ -105,6 +150,10 @@ export interface CompletedTrade {
   sellEquity: number;
   pnlAmount: number;
   returnPct: number;
+  frictionCost: number;
+  slippageCost: number;
+  slippagePct: number;
+  sellMode: SellOrderMode | 'forced' | 'liquidation';
   maxEscapePct: number;
   maxDodgedAmount: number;
   maxSoldEarlyPct: number;
@@ -114,11 +163,22 @@ export interface CompletedTrade {
   wasLiquidated?: boolean;
 }
 
+export interface PendingSellOrder {
+  mode: SellOrderMode;
+  remaining: number;
+  totalDuration: number;
+  triggerPrice: number;
+  triggerEquity: number;
+}
+
 export interface ActivePosition {
   buyIndex: number;
   buyProgress: number;
   buyPrice: number;
+  /** Pre-fee equity committed to this trade (for accurate net PnL including fees) */
   buyEquity: number;
+  /** Commission/spread paid on buy */
+  buyFee: number;
   /** Active leverage multiplier (1x / 3x / 5x) */
   leverage: LeverageTier;
   /** Highest leverage reached during this position */
@@ -126,7 +186,7 @@ export interface ActivePosition {
   /** Anchor equity & price when leverage was last set (ensures 0-jump continuous transitions) */
   marginAnchorPrice: number;
   marginAnchorEquity: number;
-  /** Exact price where isolated leveraged equity reaches 0 (null when 1x) */
+  /** Exact price where isolated leveraged equity reaches liquidation threshold (null when 1x) */
   liquidationPrice: number | null;
   /** Live equity computed continuously */
   liveEquity: number;
@@ -134,8 +194,17 @@ export interface ActivePosition {
   peakPnl: number;
   /** Deepest unrealized loss in yuan during this trade */
   troughPnl: number;
-  /** Price drop from recent high when entering (for 精准抄底 detection) */
+  /** Price drop from recent high when entering (for 精准抄底 / 半山腰抄底王 detection) */
   entryDrawdownPct: number;
+  /** T+1 lightweight 0.9s lock period remaining */
+  lockRemaining: number;
+  /** True if player released during 0.9s lock -> auto-queues sell when lock expires */
+  sellQueued: boolean;
+  /** Active matching / waterfall / limit-down sell queue */
+  pendingSell: PendingSellOrder | null;
+  /** Whether player bought inside an active fakeout lure window */
+  boughtInFakeout: boolean;
+  triggeredFakeoutRoast: boolean;
   /** Milestones already triggered in this trade */
   triggeredProfitMilestones: Set<number>;
   triggeredLossMilestones: Set<number>;
@@ -166,6 +235,7 @@ export interface PostSellTracker {
 export interface PosterRoundData {
   candles: Candle[];
   markers: TradeMarker[];
+  overnightGaps: OvernightGapMarker[];
   basePrice: number;
 }
 
@@ -191,6 +261,17 @@ export interface RoundSummary {
   maxEscapePct: number;
   topSellCount: number;
   maxLeverageUsed: LeverageTier;
+  totalFrictionCost: number;
+  totalSlippageCost: number;
+  totalRealityDrag: number;
+  overnightTradesCount: number;
+  overnightNetPnl: number;
+  overnightBestGapPct: number;
+  overnightWorstGapPct: number;
+  overnightLiquidated: boolean;
+  pinbarLiquidated: boolean;
+  limitDownTrapCount: number;
+  knifeCatchLossCount: number;
   busted: boolean;
   liquidated: boolean;
   beatPct: number;

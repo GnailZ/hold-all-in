@@ -1,4 +1,10 @@
-import type { ActivePosition, Candle, PostSellTracker, TradeMarker } from './types';
+import type {
+  ActivePosition,
+  Candle,
+  OvernightGapMarker,
+  PostSellTracker,
+  TradeMarker,
+} from './types';
 
 export interface ChartRenderState {
   candles: Candle[];
@@ -8,6 +14,7 @@ export interface ChartRenderState {
   position: ActivePosition | null;
   postSell: PostSellTracker | null;
   markers: TradeMarker[];
+  overnightGaps: OvernightGapMarker[];
   currentEquity: number;
   initialEquity: number;
   mode: 'demo' | 'playing' | 'ended';
@@ -39,6 +46,7 @@ const COLORS = {
   axisText: '#555d68',
   grid: 'rgba(255, 255, 255, 0.035)',
   zeroLine: 'rgba(255, 255, 255, 0.09)',
+  gapLine: 'rgba(165, 190, 232, 0.28)',
 };
 
 function formatSignedYuan(val: number): string {
@@ -54,7 +62,7 @@ function formatSignedPct(val: number): string {
 }
 
 /**
- * High-DPR 60fps Canvas 2D K-Line & Telemetry Renderer (v2 with Leverage & Liquidation Line)
+ * High-DPR 60fps Canvas 2D K-Line & Telemetry Renderer (v3: Overnight Gaps, Pinbars & Liquidation Line)
  */
 export class KLineChart {
   private canvas: HTMLCanvasElement;
@@ -101,7 +109,6 @@ export class KLineChart {
   public pushInlineFloat(text: string, color: 'red' | 'green' | 'gold', price: number): void {
     const hex = color === 'red' ? COLORS.redBright : color === 'green' ? COLORS.greenBright : COLORS.gold;
     const now = performance.now();
-    // Stagger vertically if another float appeared within the last 600ms
     const recentCount = this.inlineFloats.filter((f) => now - f.createdAt < 650).length;
     this.inlineFloats.push({
       text,
@@ -125,7 +132,7 @@ export class KLineChart {
     ctx.scale(this.dpr, this.dpr);
     ctx.clearRect(0, 0, w, h);
 
-    const padTop = 52;
+    const padTop = 58;
     const padBottom = 56;
     const chartHeight = Math.max(120, h - padTop - padBottom);
     const headX = Math.round(w * 0.57);
@@ -158,7 +165,6 @@ export class KLineChart {
       const bp = toPct(state.position.buyPrice);
       rawMin = Math.min(rawMin, bp);
       rawMax = Math.max(rawMax, bp);
-      // Include liquidation line cleanly inside viewport so player sees danger closing in!
       if (state.position.liquidationPrice !== null && state.position.leverage > 1) {
         const liqPct = toPct(state.position.liquidationPrice);
         const headPct = toPct(state.currentCandle.close);
@@ -199,6 +205,18 @@ export class KLineChart {
     // 1. Horizontal grid & Y-axis labels
     this.drawGridAndAxis(ctx, w, rightAxisX, padTop, padTop + chartHeight, pctToY, pctSpan);
 
+    // 1a. Overnight Gap vertical dashed dividers + labels (Day 2 跳空 +9.2% / Day 2 低开 -10.4%)
+    this.drawOvernightGaps(
+      ctx,
+      state.overnightGaps,
+      indexToX,
+      priceToY,
+      stepX,
+      padTop,
+      padTop + chartHeight,
+      w,
+    );
+
     // 1b. Subtle vertical shock beam on breaking news impact
     if (state.newsImpactFlash > 0.01) {
       ctx.save();
@@ -225,7 +243,7 @@ export class KLineChart {
       ctx.fillRect(cx - barW / 2, volBaseY - barH, barW, barH);
     }
 
-    // 3. Candlesticks
+    // 3. Candlesticks (with slightly crisper lower wick emphasis on Pin Bar washouts)
     const bodyW = Math.max(2.4, Math.min(4.2, stepX * 0.46));
     for (const c of visible) {
       const isLive = c === state.currentCandle;
@@ -238,11 +256,11 @@ export class KLineChart {
       const yHigh = priceToY(c.high);
       const yLow = priceToY(c.low);
 
-      const alpha = isLive ? 0.65 : 0.42;
+      const alpha = isLive ? 0.68 : c.isPinbar ? 0.62 : 0.42;
       const color = isUp ? `rgba(239, 86, 86, ${alpha})` : `rgba(80, 200, 150, ${alpha})`;
-      ctx.strokeStyle = color;
+      ctx.strokeStyle = c.isPinbar ? 'rgba(242, 201, 76, 0.72)' : color;
       ctx.fillStyle = color;
-      ctx.lineWidth = 1;
+      ctx.lineWidth = c.isPinbar ? 1.35 : 1;
 
       ctx.beginPath();
       ctx.moveTo(cx, yHigh);
@@ -254,19 +272,22 @@ export class KLineChart {
       ctx.fillRect(cx - bodyW / 2, topY, bodyW, bodyH);
     }
 
-    // 4. Historical close line
+    // 4. Historical close line (breaks cleanly across overnight gaps!)
     if (visible.length >= 2) {
       ctx.save();
+      ctx.strokeStyle = 'rgba(218, 224, 232, 0.36)';
+      ctx.lineWidth = 1.4;
+      ctx.lineJoin = 'round';
       ctx.beginPath();
       visible.forEach((c, i) => {
         const x = c === state.currentCandle ? headX : indexToX(c.index);
         const y = priceToY(c.close);
-        if (i === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
+        if (i === 0 || c.isGapOpen) {
+          ctx.moveTo(x, y);
+        } else {
+          ctx.lineTo(x, y);
+        }
       });
-      ctx.strokeStyle = 'rgba(218, 224, 232, 0.36)';
-      ctx.lineWidth = 1.4;
-      ctx.lineJoin = 'round';
       ctx.stroke();
       ctx.restore();
     }
@@ -282,25 +303,29 @@ export class KLineChart {
       const buyY = priceToY(pos.buyPrice);
       const isProfit = pos.liveEquity >= pos.buyEquity;
       const activeColor =
-        pos.leverage === 5
-          ? isProfit
-            ? COLORS.magenta
-            : COLORS.crimson
-          : pos.leverage === 3
+        pos.pendingSell?.mode === 'limit_down'
+          ? COLORS.crimson
+          : pos.leverage === 5
             ? isProfit
-              ? COLORS.amber
-              : COLORS.green
-            : isProfit
-              ? COLORS.red
-              : COLORS.green;
+              ? COLORS.magenta
+              : COLORS.crimson
+            : pos.leverage === 3
+              ? isProfit
+                ? COLORS.amber
+                : COLORS.green
+              : isProfit
+                ? COLORS.red
+                : COLORS.green;
       const glowColor =
-        pos.leverage === 5
-          ? 'rgba(255, 59, 120, 0.38)'
-          : pos.leverage === 3
-            ? 'rgba(245, 166, 35, 0.34)'
-            : isProfit
-              ? 'rgba(239, 86, 86, 0.32)'
-              : 'rgba(80, 200, 150, 0.30)';
+        pos.pendingSell?.mode === 'limit_down'
+          ? 'rgba(255, 59, 92, 0.42)'
+          : pos.leverage === 5
+            ? 'rgba(255, 59, 120, 0.38)'
+            : pos.leverage === 3
+              ? 'rgba(245, 166, 35, 0.34)'
+              : isProfit
+                ? 'rgba(239, 86, 86, 0.32)'
+                : 'rgba(80, 200, 150, 0.30)';
 
       // Dashed cost baseline
       ctx.save();
@@ -354,7 +379,6 @@ export class KLineChart {
         ctx.restore();
       }
 
-      // Draw vivid Liquidation Line when 3x or 5x leverage is active!
       if (pos.leverage > 1 && pos.liquidationPrice !== null) {
         this.drawLiquidationLine(
           ctx,
@@ -473,13 +497,15 @@ export class KLineChart {
 
     // 8. Pulsing current price dot
     const dotColor = state.position
-      ? state.position.leverage === 5
-        ? COLORS.magenta
-        : state.position.leverage === 3
-          ? COLORS.amber
-          : headPrice >= state.position.buyPrice
-            ? COLORS.redBright
-            : COLORS.greenBright
+      ? state.position.pendingSell?.mode === 'limit_down'
+        ? COLORS.crimson
+        : state.position.leverage === 5
+          ? COLORS.magenta
+          : state.position.leverage === 3
+            ? COLORS.amber
+            : headPrice >= state.position.buyPrice
+              ? COLORS.redBright
+              : COLORS.greenBright
       : COLORS.white;
 
     const pulseSpeed = state.position?.leverage === 5 ? 650 : state.position?.leverage === 3 ? 920 : 1300;
@@ -517,6 +543,70 @@ export class KLineChart {
     ctx.restore();
   }
 
+  private drawOvernightGaps(
+    ctx: CanvasRenderingContext2D,
+    gaps: OvernightGapMarker[],
+    indexToX: (idx: number) => number,
+    priceToY: (p: number) => number,
+    stepX: number,
+    topY: number,
+    bottomY: number,
+    canvasW: number,
+  ): void {
+    if (gaps.length === 0) return;
+
+    for (const gap of gaps) {
+      const gx = indexToX(gap.candleIndex) - stepX * 0.5;
+      if (gx < -60 || gx > canvasW - 36) continue;
+
+      const isUp = gap.gapPct >= 0;
+      const yPrev = priceToY(gap.prevClose);
+      const yOpen = priceToY(gap.openPrice);
+
+      ctx.save();
+      // Subtle vertical dashed divider separating trading days
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = COLORS.gapLine;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(gx, topY - 10);
+      ctx.lineTo(gx, bottomY);
+      ctx.stroke();
+
+      // Highlighted gap jump band between prevClose and openPrice
+      ctx.setLineDash([]);
+      const bandTop = Math.min(yPrev, yOpen);
+      const bandH = Math.max(2, Math.abs(yOpen - yPrev));
+      ctx.fillStyle = isUp ? 'rgba(239, 86, 86, 0.14)' : 'rgba(80, 200, 150, 0.14)';
+      ctx.fillRect(gx - 3, bandTop, 6, bandH);
+
+      // Pill tag: Day 2 跳空 +9.2% / Day 2 低开 -10.4%
+      const label = isUp
+        ? `Day ${gap.day} 跳空 +${(gap.gapPct * 100).toFixed(1)}%`
+        : `Day ${gap.day} 低开 ${(gap.gapPct * 100).toFixed(1)}%`;
+      ctx.font = '700 10px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
+      const tw = ctx.measureText(label).width;
+      const pillW = tw + 12;
+      const pillH = 18;
+      const clampedX = Math.max(8, Math.min(canvasW - 50 - pillW, gx - pillW / 2));
+      const pillY = topY - 12;
+
+      ctx.beginPath();
+      ctx.roundRect(clampedX, pillY, pillW, pillH, 6);
+      ctx.fillStyle = isUp ? 'rgba(239, 86, 86, 0.22)' : 'rgba(80, 200, 150, 0.22)';
+      ctx.fill();
+      ctx.strokeStyle = isUp ? 'rgba(255, 110, 102, 0.5)' : 'rgba(92, 219, 165, 0.5)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = isUp ? '#ff9690' : '#85ecc0';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, clampedX + pillW / 2, pillY + pillH / 2 + 0.5);
+      ctx.restore();
+    }
+  }
+
   private drawLiquidationLine(
     ctx: CanvasRenderingContext2D,
     w: number,
@@ -533,7 +623,6 @@ export class KLineChart {
     const dangerPulse = distPct < 0.08 ? 0.68 + 0.32 * Math.sin(nowMs / 110) : 0.85;
 
     ctx.save();
-    // Subtle crimson danger zone gradient below liquidation line
     if (!isOffBottom && bottomY > clampedY) {
       const dangerGrad = ctx.createLinearGradient(0, clampedY, 0, Math.min(bottomY, clampedY + 46));
       dangerGrad.addColorStop(0, `rgba(255, 59, 92, ${(0.18 * dangerPulse).toFixed(3)})`);
@@ -542,7 +631,6 @@ export class KLineChart {
       ctx.fillRect(0, clampedY, w, Math.min(46, bottomY - clampedY));
     }
 
-    // Crisp red dashed liquidation line
     ctx.setLineDash([6, 4]);
     ctx.strokeStyle = `rgba(255, 59, 92, ${dangerPulse.toFixed(3)})`;
     ctx.lineWidth = distPct < 0.08 ? 2 : 1.5;
@@ -551,7 +639,6 @@ export class KLineChart {
     ctx.lineTo(w - 86, clampedY);
     ctx.stroke();
 
-    // Right-side warning pill: ⚠ 强平线
     ctx.setLineDash([]);
     const label = isOffBottom ? `↓ ⚠ 强平线` : `⚠ 强平线`;
     ctx.font = '700 10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
@@ -643,13 +730,22 @@ export class KLineChart {
     const maxLabelWidth = Math.max(84, canvasW - x - 44);
 
     if (state.position) {
+      const pos = state.position;
       const totalPnl = state.currentEquity - state.initialEquity;
       const isProfit = totalPnl >= 0;
       const mainColor = isProfit ? COLORS.redBright : COLORS.greenBright;
 
-      // Leverage chip above PnL if 3x or 5x
-      if (state.position.leverage > 1) {
-        const is5x = state.position.leverage === 5;
+      // Status chip above PnL: limit-down / matching / lock / leverage
+      if (pos.pendingSell?.mode === 'limit_down') {
+        ctx.font = '800 10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
+        ctx.fillStyle = COLORS.crimson;
+        ctx.fillText('⚠ 跌停排队中', x, clampedY - 22, maxLabelWidth);
+      } else if (pos.pendingSell) {
+        ctx.font = '800 10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
+        ctx.fillStyle = COLORS.gold;
+        ctx.fillText('撮合卖出中...', x, clampedY - 22, maxLabelWidth);
+      } else if (pos.leverage > 1) {
+        const is5x = pos.leverage === 5;
         const levText = is5x ? '5x ⚡ 狂暴' : '3x 🔥 杠杆';
         ctx.font = '800 10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
         ctx.fillStyle = is5x ? COLORS.magenta : COLORS.amber;

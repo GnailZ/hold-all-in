@@ -1,9 +1,10 @@
 import type { LeverageTier, NewsTagType } from './types';
 
 /**
- * Zero-dependency Web Audio API synthesizer for《满仓拿住！》v2
+ * Zero-dependency Web Audio API synthesizer for《满仓拿住！》v3
  * Tactile financial terminal audio: trade clicks, leverage power-ups,
- * breaking news telegraph chime, high-leverage heartbeat, and liquidation shatter.
+ * breaking news telegraph chime, overnight bell & gap stings,
+ * limit-down queue alarm, high-leverage heartbeat, and liquidation shatter.
  */
 export class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -145,11 +146,50 @@ export class SoundEngine {
     } else if (tagType === 'bull' || tagType === 'flash') {
       this.playTone(880, 0.06, 'triangle', 0.07, 0);
       this.playTone(1174.66, 0.1, 'sine', 0.075, 0.075);
+    } else if (tagType === 'lagged') {
+      // Muted telegraph chirp signaling slightly delayed wire
+      this.playTone(620, 0.055, 'sine', 0.055, 0);
+      this.playTone(740, 0.075, 'sine', 0.055, 0.07);
     } else {
       // rumor
       this.playTone(740, 0.055, 'triangle', 0.06, 0);
       this.playTone(830, 0.08, 'triangle', 0.06, 0.075);
     }
+  }
+
+  /** Soft exchange closing bell when market pauses for overnight auction */
+  public playOvernightClose(): void {
+    this.playTone(587.33, 0.22, 'sine', 0.075, 0);
+    this.playTone(440.0, 0.28, 'sine', 0.065, 0.11);
+  }
+
+  /** Overnight open gap chord: golden jackpot, nuclear thud, dodged relief, or missed slide */
+  public playOvernightGap(isGapUp: boolean, wasHolding: boolean): void {
+    if (wasHolding && isGapUp) {
+      // Golden coin chord jackpot!
+      const notes = [523.25, 659.25, 783.99, 1046.5, 1318.51];
+      notes.forEach((n, i) => {
+        this.playTone(n, 0.24, 'triangle', 0.09, i * 0.045);
+      });
+    } else if (wasHolding && !isGapUp) {
+      // Heavy brutal nuclear gap-down thud
+      this.playTone(210, 0.2, 'sawtooth', 0.09, 0, 82);
+      this.playTone(130, 0.34, 'triangle', 0.12, 0.04, 58);
+      this.playNoiseBurst(0.14, 0.06, 0.02);
+    } else if (!wasHolding && !isGapUp) {
+      // Relief chime for dodging a nuclear gap-down while flat
+      this.playTone(659.25, 0.14, 'sine', 0.08, 0);
+      this.playTone(987.77, 0.2, 'sine', 0.085, 0.06);
+    } else {
+      // Missed gap-up slide
+      this.playSoldEarly();
+    }
+  }
+
+  /** Urgent low double-beep when stuck in Limit-Down sell queue */
+  public playLimitDownQueue(): void {
+    this.playTone(340, 0.09, 'sawtooth', 0.065, 0, 260);
+    this.playTone(300, 0.12, 'sawtooth', 0.07, 0.12, 210);
   }
 
   /** Crisp ascending/descending shift when swiping between 1x / 3x / 5x */
@@ -176,7 +216,6 @@ export class SoundEngine {
     if (!ctx) return;
     const nowMs = performance.now();
 
-    // Heartbeat thump at 3x / 5x leverage
     if (leverage >= 3) {
       const hbInterval = leverage === 5 ? 340 : 540;
       if (nowMs - this.lastHeartbeatTime >= hbInterval) {

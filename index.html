@@ -62,6 +62,7 @@
             </div>
             <div class="asset-value tabular-nums" id="assetValue">¥100,000</div>
             <div class="status-row">
+              <span class="day-badge" id="dayBadge" hidden>Day 1/4</span>
               <span class="status-text" id="statusText">演示 · 按住下方按钮开一局</span>
             </div>
             <div class="progress-track" id="progressTrack" aria-hidden="true">
@@ -152,6 +153,20 @@
             </div>
           </div>
 
+          <!-- Pre-Close Overnight Warning (2.5s before day close) -->
+          <div class="pre-close-banner" id="preCloseBanner" aria-live="polite" hidden>
+            <span class="pre-close-text">🌙 即将收盘 · 持仓将赌隔夜跳空</span>
+            <span class="pre-close-timer tabular-nums" id="preCloseTimer">2.5s</span>
+          </div>
+
+          <!-- Overnight Auction Halt Veil (0.5s dim pause) -->
+          <div class="overnight-veil" id="overnightVeil" aria-live="polite" hidden>
+            <div class="overnight-card">
+              <div class="overnight-title">🌙 隔夜休市 · 竞价中...</div>
+              <div class="overnight-sub" id="overnightSub">Day 1 → Day 2</div>
+            </div>
+          </div>
+
           <canvas id="chartCanvas"></canvas>
           <!-- Center-right dramatic callout stack -->
           <div class="callout-layer" id="calloutLayer" aria-hidden="true"></div>
@@ -172,6 +187,10 @@
 
             <div class="btn-ripple ripple-1" id="ripple1" aria-hidden="true"></div>
             <div class="btn-ripple ripple-2" id="ripple2" aria-hidden="true"></div>
+            <svg class="lock-ring-svg" id="lockRingSvg" viewBox="0 0 112 112" aria-hidden="true">
+              <circle class="lock-ring-track" cx="56" cy="56" r="52" />
+              <circle class="lock-ring-progress" id="lockRingProgress" cx="56" cy="56" r="52" />
+            </svg>
             <button
               class="hold-btn"
               id="holdBtn"
@@ -197,7 +216,7 @@
             <div class="reveal-box" id="revealBox" hidden>
               <div class="reveal-meta-row">
                 <span class="reveal-kicker" id="revealKicker">✦ 历史名场面揭晓</span>
-                <span class="reveal-progress" id="revealProgress">已解锁 1/10</span>
+                <span class="reveal-progress" id="revealProgress">已解锁 1/14</span>
               </div>
               <div class="reveal-title" id="revealTitle">2021 GameStop（GME）世纪逼空</div>
               <div class="reveal-comment" id="revealComment">“在拔网线前松手的，才是传奇。”</div>
@@ -235,6 +254,13 @@
                 <span class="stat-label">最高杠杆</span>
                 <span class="stat-val tabular-nums" id="statMaxLeverage">1x</span>
               </div>
+              <div class="stat-cell stat-cell-wide">
+                <div class="stat-wide-head">
+                  <span class="stat-label">摩擦与滑点损耗</span>
+                  <span class="stat-val tabular-nums" id="statRealityDrag">¥0</span>
+                </div>
+                <span class="stat-sub tabular-nums" id="statRealityBreakdown">手续费 ¥0 · 滑点 ¥0</span>
+              </div>
             </div>
 
             <div class="result-actions">
@@ -269,7 +295,7 @@
                 近期战绩
               </button>
               <button class="history-tab" id="tabCompendium" type="button" role="tab" aria-selected="false">
-                历史图鉴 <span id="compendiumTabCount">(0/10)</span>
+                历史图鉴 <span id="compendiumTabCount">(0/14)</span>
               </button>
             </div>
 

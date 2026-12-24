@@ -64,7 +64,8 @@ function wrapTextLines(
 }
 
 /**
- * Dynamically renders a crisp 9:16 (1080x1920) dark-terminal battle report poster.
+ * Dynamically renders a crisp 9:16 (1080x1920) dark-terminal battle report poster (v3).
+ * Displays friction & slippage drag, overnight gap markers, and liquidation highlights.
  */
 export function renderPosterCanvas(
   summary: RoundSummary,
@@ -98,14 +99,12 @@ export function renderPosterCanvas(
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, POSTER_W, POSTER_H);
 
-  // Top radial glow
   const topGlow = ctx.createRadialGradient(POSTER_W * 0.5, 360, 40, POSTER_W * 0.5, 360, 620);
   topGlow.addColorStop(0, accentGlow);
   topGlow.addColorStop(1, 'rgba(7, 9, 11, 0)');
   ctx.fillStyle = topGlow;
   ctx.fillRect(0, 0, POSTER_W, 1080);
 
-  // Subtle gold highlight
   const goldGlow = ctx.createRadialGradient(POSTER_W * 0.82, 180, 20, POSTER_W * 0.82, 180, 420);
   goldGlow.addColorStop(0, 'rgba(242, 201, 76, 0.10)');
   goldGlow.addColorStop(1, 'rgba(7, 9, 11, 0)');
@@ -122,7 +121,7 @@ export function renderPosterCanvas(
 
   // 2. Top Header: Brand + Mode Badge
   const padX = 84;
-  let cursorY = 128;
+  let cursorY = 116;
 
   ctx.save();
   ctx.fillStyle = '#eef2f6';
@@ -136,12 +135,12 @@ export function renderPosterCanvas(
       ? `每日挑战 #${summary.dailyDate}`
       : summary.playMode === 'history'
         ? '历史名场面盲盒'
-        : '经典妖股模式';
+        : '经典随机 · 真实盘口';
 
-  ctx.font = `700 26px ${FONT_STACK}`;
-  const modeW = ctx.measureText(modeLabel).width + 44;
+  ctx.font = `700 25px ${FONT_STACK}`;
+  const modeW = ctx.measureText(modeLabel).width + 42;
   const pillX = POSTER_W - padX - modeW;
-  roundRectPath(ctx, pillX, cursorY - 26, modeW, 52, 26);
+  roundRectPath(ctx, pillX, cursorY - 25, modeW, 50, 25);
   ctx.fillStyle = 'rgba(242, 201, 76, 0.14)';
   ctx.fill();
   ctx.strokeStyle = 'rgba(242, 201, 76, 0.36)';
@@ -152,11 +151,11 @@ export function renderPosterCanvas(
   ctx.fillText(modeLabel, pillX + modeW / 2, cursorY + 1);
   ctx.restore();
 
-  cursorY += 74;
+  cursorY += 68;
 
   // 3. Historical Scenario Reveal Card (if history or daily)
   if (summary.scenarioTitle) {
-    const cardH = 186;
+    const cardH = 176;
     ctx.save();
     roundRectPath(ctx, padX, cursorY, POSTER_W - padX * 2, cardH, 24);
     const revGrad = ctx.createLinearGradient(padX, cursorY, POSTER_W - padX, cursorY + cardH);
@@ -169,37 +168,53 @@ export function renderPosterCanvas(
     ctx.stroke();
 
     ctx.fillStyle = '#f2c94c';
-    ctx.font = `700 24px ${FONT_STACK}`;
+    ctx.font = `700 23px ${FONT_STACK}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    ctx.fillText('✦ 历史名场面揭晓', padX + 32, cursorY + 26);
+    ctx.fillText('✦ 历史名场面揭晓', padX + 30, cursorY + 24);
+
+    if (summary.unlockedCount !== undefined && summary.totalScenarios !== undefined) {
+      ctx.fillStyle = '#b9c2ce';
+      ctx.font = `600 21px ${FONT_STACK}`;
+      ctx.textAlign = 'right';
+      ctx.fillText(
+        `图鉴 ${summary.unlockedCount}/${summary.totalScenarios}`,
+        POSTER_W - padX - 30,
+        cursorY + 25,
+      );
+      ctx.textAlign = 'left';
+    }
 
     ctx.fillStyle = '#ffffff';
-    ctx.font = `800 38px ${FONT_STACK}`;
-    ctx.fillText(summary.scenarioTitle, padX + 32, cursorY + 66, POSTER_W - padX * 2 - 64);
+    ctx.font = `800 36px ${FONT_STACK}`;
+    ctx.fillText(summary.scenarioTitle, padX + 30, cursorY + 62, POSTER_W - padX * 2 - 60);
 
     if (summary.scenarioComment) {
       ctx.fillStyle = '#b9c2ce';
-      ctx.font = `500 24px ${FONT_STACK}`;
-      ctx.fillText(`“${summary.scenarioComment}”`, padX + 32, cursorY + 126, POSTER_W - padX * 2 - 64);
+      ctx.font = `500 23px ${FONT_STACK}`;
+      ctx.fillText(`“${summary.scenarioComment}”`, padX + 30, cursorY + 118, POSTER_W - padX * 2 - 60);
     }
     ctx.restore();
-    cursorY += cardH + 34;
+    cursorY += cardH + 28;
   } else {
-    cursorY += 12;
+    cursorY += 10;
   }
 
-  // 4. Persona Title + Beat Percentage Badge
+  // 4. Persona Title + Status Pill
   ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
 
-  const statusPill = summary.liquidated
-    ? '💥 强平爆仓 · 归零出局'
-    : `跑赢了 ${summary.beatPct}% 的散户`;
-  ctx.font = `700 26px ${FONT_STACK}`;
-  const spW = ctx.measureText(statusPill).width + 52;
-  roundRectPath(ctx, (POSTER_W - spW) / 2, cursorY, spW, 50, 25);
+  const statusPill = summary.pinbarLiquidated
+    ? '💥 插针定点爆破 · 归零出局'
+    : summary.overnightLiquidated
+      ? '💥 隔夜跳空穿仓爆仓 · 归零'
+      : summary.liquidated
+        ? '💥 强平爆仓 · 归零出局'
+        : `跑赢了 ${summary.beatPct}% 的散户`;
+  ctx.font = `700 25px ${FONT_STACK}`;
+  const spW = ctx.measureText(statusPill).width + 50;
+  roundRectPath(ctx, (POSTER_W - spW) / 2, cursorY, spW, 48, 24);
   ctx.fillStyle = summary.liquidated ? 'rgba(255, 59, 92, 0.2)' : 'rgba(255, 255, 255, 0.08)';
   ctx.fill();
   ctx.strokeStyle = summary.liquidated ? 'rgba(255, 59, 92, 0.5)' : 'rgba(255, 255, 255, 0.14)';
@@ -207,26 +222,26 @@ export function renderPosterCanvas(
   ctx.stroke();
   ctx.fillStyle = summary.liquidated ? '#ff6f87' : '#eef2f6';
   ctx.textBaseline = 'middle';
-  ctx.fillText(statusPill, POSTER_W / 2, cursorY + 25);
-  cursorY += 74;
+  ctx.fillText(statusPill, POSTER_W / 2, cursorY + 24);
+  cursorY += 68;
 
   ctx.textBaseline = 'top';
   ctx.fillStyle = '#ffffff';
-  ctx.font = `900 72px ${FONT_STACK}`;
+  ctx.font = `900 68px ${FONT_STACK}`;
   ctx.fillText(summary.personaTitle, POSTER_W / 2, cursorY);
-  cursorY += 92;
+  cursorY += 84;
 
   ctx.fillStyle = '#9aa4b2';
-  ctx.font = `500 28px ${FONT_STACK}`;
+  ctx.font = `500 26px ${FONT_STACK}`;
   const quoteLines = wrapTextLines(ctx, summary.personaQuote, POSTER_W - padX * 2 - 40, 2);
   quoteLines.forEach((line, idx) => {
-    ctx.fillText(line, POSTER_W / 2, cursorY + idx * 40);
+    ctx.fillText(line, POSTER_W / 2, cursorY + idx * 36);
   });
-  cursorY += quoteLines.length * 40 + 34;
+  cursorY += quoteLines.length * 36 + 26;
   ctx.restore();
 
-  // 5. Full-Round K-Line Thumbnail Chart Box
-  const chartBoxH = 440;
+  // 5. Full-Round K-Line Thumbnail Chart Box (with Overnight Gaps + B/S markers)
+  const chartBoxH = 372;
   const chartX = padX;
   const chartY = cursorY;
   const chartW = POSTER_W - padX * 2;
@@ -240,27 +255,27 @@ export function renderPosterCanvas(
   ctx.stroke();
 
   ctx.fillStyle = '#737d8a';
-  ctx.font = `600 22px ${FONT_STACK}`;
+  ctx.font = `600 21px ${FONT_STACK}`;
   ctx.textAlign = 'left';
   ctx.textBaseline = 'top';
-  ctx.fillText('整局 K 线轨迹与买卖点复盘', chartX + 28, chartY + 22);
+  ctx.fillText('4 交易日 K 线轨迹 · 隔夜跳空与买卖点复盘', chartX + 28, chartY + 20);
 
   if (snapshot && snapshot.candles.length >= 2) {
     drawMiniKLine(
       ctx,
       snapshot,
       chartX + 28,
-      chartY + 64,
+      chartY + 58,
       chartW - 56,
-      chartBoxH - 92,
+      chartBoxH - 82,
     );
   }
   ctx.restore();
 
-  cursorY += chartBoxH + 34;
+  cursorY += chartBoxH + 26;
 
   // 6. Hero Equity & Return Box
-  const heroH = 224;
+  const heroH = 204;
   ctx.save();
   roundRectPath(ctx, padX, cursorY, POSTER_W - padX * 2, heroH, 26);
   ctx.fillStyle = 'rgba(255, 255, 255, 0.035)';
@@ -272,28 +287,28 @@ export function renderPosterCanvas(
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
   ctx.fillStyle = '#8b95a3';
-  ctx.font = `600 26px ${FONT_STACK}`;
-  ctx.fillText('最终总资产', POSTER_W / 2, cursorY + 28);
+  ctx.font = `600 25px ${FONT_STACK}`;
+  ctx.fillText('最终总资产', POSTER_W / 2, cursorY + 24);
 
   ctx.fillStyle = accentColor;
-  ctx.font = `800 84px ${FONT_STACK}`;
-  ctx.fillText(formatYuan(summary.finalEquity), POSTER_W / 2, cursorY + 66);
+  ctx.font = `800 80px ${FONT_STACK}`;
+  ctx.fillText(formatYuan(summary.finalEquity), POSTER_W / 2, cursorY + 58);
 
   ctx.fillStyle = accentColor;
-  ctx.font = `700 34px ${FONT_STACK}`;
+  ctx.font = `700 32px ${FONT_STACK}`;
   ctx.fillText(
     `${formatSignedPct(summary.totalReturnPct)} (${formatSignedYuan(summary.totalPnl)})`,
     POSTER_W / 2,
-    cursorY + 164,
+    cursorY + 150,
   );
   ctx.restore();
 
-  cursorY += heroH + 26;
+  cursorY += heroH + 20;
 
   // 7. 2x2 Stats Grid
-  const gap = 20;
+  const gap = 18;
   const cellW = (POSTER_W - padX * 2 - gap) / 2;
-  const cellH = 124;
+  const cellH = 112;
   const stats: Array<{ label: string; value: string; color: string }> = [
     {
       label: '交易笔数 / 胜率',
@@ -347,34 +362,83 @@ export function renderPosterCanvas(
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
     ctx.fillStyle = '#788290';
-    ctx.font = `600 22px ${FONT_STACK}`;
-    ctx.fillText(st.label, sx + 26, sy + 22);
+    ctx.font = `600 21px ${FONT_STACK}`;
+    ctx.fillText(st.label, sx + 24, sy + 18);
 
     ctx.fillStyle = st.color;
-    ctx.font = `800 34px ${FONT_STACK}`;
-    ctx.fillText(st.value, sx + 26, sy + 60, cellW - 52);
+    ctx.font = `800 32px ${FONT_STACK}`;
+    ctx.fillText(st.value, sx + 24, sy + 54, cellW - 48);
     ctx.restore();
   });
 
-  // 8. Footer CTA
-  const footerY = POSTER_H - 134;
+  cursorY += cellH * 2 + gap * 2;
+
+  // 8. v3 Reality Friction & Overnight Highlight Strip
+  const dragH = 104;
+  const dragVal = summary.totalRealityDrag ?? 0;
+  const frictionVal = summary.totalFrictionCost ?? 0;
+  const slippageVal = summary.totalSlippageCost ?? 0;
+  ctx.save();
+  roundRectPath(ctx, padX, cursorY, POSTER_W - padX * 2, dragH, 20);
+  ctx.fillStyle = 'rgba(245, 166, 35, 0.08)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(245, 166, 35, 0.28)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = '#c4a66a';
+  ctx.font = `600 21px ${FONT_STACK}`;
+  ctx.fillText('真实盘口损耗（摩擦 + 滑点）', padX + 26, cursorY + 18);
+
+  ctx.fillStyle = dragVal > 0 ? '#f5b841' : '#8b95a3';
+  ctx.font = `800 32px ${FONT_STACK}`;
+  ctx.fillText(dragVal > 0 ? `-${formatYuan(dragVal)}` : '¥0', padX + 26, cursorY + 52);
+
+  // Right-side breakdown + overnight/liquidation highlight
+  ctx.textAlign = 'right';
+  const rightHighlight = summary.pinbarLiquidated
+    ? '📌 插针定点爆破'
+    : summary.overnightLiquidated
+      ? '🌙 隔夜跳空穿仓'
+      : summary.overnightTradesCount > 0
+        ? `🌙 隔夜 ${summary.overnightTradesCount} 次 · ${formatSignedYuan(summary.overnightNetPnl)}`
+        : `手续费 ${formatYuan(frictionVal)} · 滑点 ${formatYuan(slippageVal)}`;
+  ctx.fillStyle = '#dce3ec';
+  ctx.font = `700 22px ${FONT_STACK}`;
+  ctx.fillText(rightHighlight, POSTER_W - padX - 26, cursorY + 24);
+
+  const subDetail =
+    summary.overnightTradesCount > 0 || summary.pinbarLiquidated || summary.overnightLiquidated
+      ? `手续费 ${formatYuan(frictionVal)} · 滑点 ${formatYuan(slippageVal)}`
+      : summary.limitDownTrapCount > 0
+        ? `遭遇跌停封死排队 ${summary.limitDownTrapCount} 次`
+        : 'T+1 锁仓 · 真实撮合滑点';
+  ctx.fillStyle = '#8b95a3';
+  ctx.font = `500 20px ${FONT_STACK}`;
+  ctx.fillText(subDetail, POSTER_W - padX - 26, cursorY + 58);
+  ctx.restore();
+
+  // 9. Footer CTA
+  const footerY = POSTER_H - 126;
   ctx.save();
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.moveTo(padX, footerY - 30);
-  ctx.lineTo(POSTER_W - padX, footerY - 30);
+  ctx.moveTo(padX, footerY - 26);
+  ctx.lineTo(POSTER_W - padX, footerY - 26);
   ctx.stroke();
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
   ctx.fillStyle = '#7c8694';
-  ctx.font = `500 24px ${FONT_STACK}`;
-  ctx.fillText('按住满仓 · 上滑开杠杆 · 来挑战同一段历史妖股行情', POSTER_W / 2, footerY - 6);
+  ctx.font = `500 23px ${FONT_STACK}`;
+  ctx.fillText('真实交易摩擦 · 隔夜跳空 · 跌停排队 · 来挑战你的真实盘感', POSTER_W / 2, footerY - 4);
 
   ctx.fillStyle = '#f2c94c';
-  ctx.font = `700 30px ui-monospace, SFMono-Regular, Menlo, monospace`;
-  ctx.fillText('gnailz.github.io/hold-all-in', POSTER_W / 2, footerY + 34);
+  ctx.font = `700 29px ui-monospace, SFMono-Regular, Menlo, monospace`;
+  ctx.fillText('gnailz.github.io/hold-all-in', POSTER_W / 2, footerY + 32);
   ctx.restore();
 
   return canvas;
@@ -388,7 +452,7 @@ function drawMiniKLine(
   w: number,
   h: number,
 ): void {
-  const { candles, markers, basePrice } = snapshot;
+  const { candles, markers, overnightGaps, basePrice } = snapshot;
   if (candles.length < 2) return;
 
   let minP = Infinity;
@@ -408,6 +472,28 @@ function drawMiniKLine(
 
   const toX = (idx: number) => x + ((idx - firstIdx) / idxSpan) * w;
   const toY = (p: number) => y + ((hi - p) / pSpan) * h;
+
+  // Overnight gap vertical markers
+  for (const g of overnightGaps ?? []) {
+    if (g.candleIndex < firstIdx || g.candleIndex > lastIdx) continue;
+    const gx = toX(g.candleIndex - 0.5);
+    const isUp = g.gapPct >= 0;
+    ctx.save();
+    ctx.setLineDash([5, 5]);
+    ctx.strokeStyle = 'rgba(165, 190, 232, 0.34)';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(gx, y);
+    ctx.lineTo(gx, y + h);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = isUp ? '#ff8b85' : '#7ae4b6';
+    ctx.font = `700 16px ${FONT_STACK}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText(`D${g.day} ${formatSignedPct(g.gapPct)}`, gx, y + 4);
+    ctx.restore();
+  }
 
   // Zero baseline
   const zeroY = toY(basePrice);
@@ -444,13 +530,13 @@ function drawMiniKLine(
     ctx.fillRect(cx - bodyW / 2, Math.min(y1, y2), bodyW, Math.max(2, Math.abs(y2 - y1)));
   }
 
-  // Close curve
+  // Close curve (breaks across overnight gaps)
   ctx.save();
   ctx.beginPath();
   candles.forEach((c, i) => {
     const cx = toX(c.index);
     const cy = toY(c.close);
-    if (i === 0) ctx.moveTo(cx, cy);
+    if (i === 0 || c.isGapOpen) ctx.moveTo(cx, cy);
     else ctx.lineTo(cx, cy);
   });
   ctx.strokeStyle = 'rgba(238, 242, 246, 0.78)';
@@ -521,14 +607,18 @@ export function buildShareText(summary: RoundSummary): string {
   const modeHeader =
     summary.playMode === 'daily' && summary.dailyDate
       ? `【满仓拿住！每日挑战 #${summary.dailyDate}】`
-      : '【满仓拿住！历史妖股盲盒】';
+      : '【满仓拿住！真实盘口挑战】';
   const revealLine = summary.scenarioTitle ? `历史名场面：${summary.scenarioTitle}\n` : '';
   const levLine = summary.maxLeverageUsed > 1 ? ` · 最高杠杆 ${summary.maxLeverageUsed}x` : '';
+  const dragLine =
+    (summary.totalRealityDrag ?? 0) >= 100
+      ? ` · 摩擦滑点 -${formatYuan(summary.totalRealityDrag)}`
+      : '';
   const dodgedLine =
     summary.maxDodgedAmount >= 500 ? ` · 完美躲过 ${formatYuan(summary.maxDodgedAmount)}` : '';
   const status = summary.liquidated
     ? `💥 强平爆仓归零！称号「${summary.personaTitle}」`
     : `最终资产 ${formatYuan(summary.finalEquity)} (${formatSignedPct(summary.totalReturnPct)}) · 称号「${summary.personaTitle}」· 跑赢 ${summary.beatPct}% 散户`;
 
-  return `${modeHeader}\n${revealLine}${status}${levLine}${dodgedLine}\n来挑战同一段行情：https://gnailz.github.io/hold-all-in/`;
+  return `${modeHeader}\n${revealLine}${status}${levLine}${dragLine}${dodgedLine}\n来挑战同一段真实行情：https://gnailz.github.io/hold-all-in/`;
 }
