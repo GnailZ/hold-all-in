@@ -109,14 +109,14 @@ export class KLineChart {
   public pushInlineFloat(text: string, color: 'red' | 'green' | 'gold', price: number): void {
     const hex = color === 'red' ? COLORS.redBright : color === 'green' ? COLORS.greenBright : COLORS.gold;
     const now = performance.now();
-    const recentCount = this.inlineFloats.filter((f) => now - f.createdAt < 650).length;
+    const recentCount = this.inlineFloats.filter((f) => now - f.createdAt < 750).length;
     this.inlineFloats.push({
       text,
       color: hex,
       createdAt: now,
       duration: 1850,
       price,
-      offsetX: recentCount * 18,
+      offsetX: recentCount * 22,
     });
     if (this.inlineFloats.length > 10) {
       this.inlineFloats.shift();
@@ -564,45 +564,81 @@ export class KLineChart {
       const yOpen = priceToY(gap.openPrice);
 
       ctx.save();
-      // Subtle vertical dashed divider separating trading days
-      ctx.setLineDash([4, 4]);
-      ctx.strokeStyle = COLORS.gapLine;
-      ctx.lineWidth = 1.1;
-      ctx.beginPath();
-      ctx.moveTo(gx, topY - 10);
-      ctx.lineTo(gx, bottomY);
-      ctx.stroke();
+      if (gap.isRealGap) {
+        // Native real historical gap band + crisp inline gap pill
+        const bandTop = Math.min(yPrev, yOpen);
+        const bandH = Math.max(2.5, Math.abs(yOpen - yPrev));
+        ctx.fillStyle = isUp ? 'rgba(239, 86, 86, 0.22)' : 'rgba(80, 200, 150, 0.22)';
+        ctx.fillRect(gx - 3.5, bandTop, 7, bandH);
+        ctx.strokeStyle = isUp ? 'rgba(255, 110, 102, 0.52)' : 'rgba(92, 219, 165, 0.52)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(gx - 3.5, bandTop, 7, bandH);
 
-      // Highlighted gap jump band between prevClose and openPrice
-      ctx.setLineDash([]);
-      const bandTop = Math.min(yPrev, yOpen);
-      const bandH = Math.max(2, Math.abs(yOpen - yPrev));
-      ctx.fillStyle = isUp ? 'rgba(239, 86, 86, 0.14)' : 'rgba(80, 200, 150, 0.14)';
-      ctx.fillRect(gx - 3, bandTop, 6, bandH);
+        // Compact gap badge positioned near the gap (avoiding top clutter)
+        const label = isUp
+          ? `跳空 +${(gap.gapPct * 100).toFixed(1)}%`
+          : `低开 ${(gap.gapPct * 100).toFixed(1)}%`;
+        ctx.font = '700 9.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
+        const tw = ctx.measureText(label).width;
+        const pillW = tw + 10;
+        const pillH = 16;
+        const clampedX = Math.max(8, Math.min(canvasW - 52 - pillW, gx - pillW / 2));
+        const rawPillY = isUp ? bandTop - pillH - 4 : bandTop + bandH + 4;
+        const pillY = Math.max(topY - 6, Math.min(bottomY - pillH - 4, rawPillY));
 
-      // Pill tag: Day 2 跳空 +9.2% / Day 2 低开 -10.4%
-      const label = isUp
-        ? `Day ${gap.day} 跳空 +${(gap.gapPct * 100).toFixed(1)}%`
-        : `Day ${gap.day} 低开 ${(gap.gapPct * 100).toFixed(1)}%`;
-      ctx.font = '700 10px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
-      const tw = ctx.measureText(label).width;
-      const pillW = tw + 12;
-      const pillH = 18;
-      const clampedX = Math.max(8, Math.min(canvasW - 50 - pillW, gx - pillW / 2));
-      const pillY = topY - 12;
+        ctx.beginPath();
+        ctx.roundRect(clampedX, pillY, pillW, pillH, 5);
+        ctx.fillStyle = isUp ? 'rgba(239, 86, 86, 0.24)' : 'rgba(80, 200, 150, 0.24)';
+        ctx.fill();
+        ctx.strokeStyle = isUp ? 'rgba(255, 110, 102, 0.55)' : 'rgba(92, 219, 165, 0.55)';
+        ctx.lineWidth = 0.9;
+        ctx.stroke();
 
-      ctx.beginPath();
-      ctx.roundRect(clampedX, pillY, pillW, pillH, 6);
-      ctx.fillStyle = isUp ? 'rgba(239, 86, 86, 0.22)' : 'rgba(80, 200, 150, 0.22)';
-      ctx.fill();
-      ctx.strokeStyle = isUp ? 'rgba(255, 110, 102, 0.5)' : 'rgba(92, 219, 165, 0.5)';
-      ctx.lineWidth = 1;
-      ctx.stroke();
+        ctx.fillStyle = isUp ? '#ffa49e' : '#8ef0c7';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, clampedX + pillW / 2, pillY + pillH / 2 + 0.5);
+      } else {
+        // Scripted 4-day overnight vertical dashed divider
+        ctx.setLineDash([4, 4]);
+        ctx.strokeStyle = COLORS.gapLine;
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(gx, topY - 10);
+        ctx.lineTo(gx, bottomY);
+        ctx.stroke();
 
-      ctx.fillStyle = isUp ? '#ff9690' : '#85ecc0';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(label, clampedX + pillW / 2, pillY + pillH / 2 + 0.5);
+        // Highlighted gap jump band between prevClose and openPrice
+        ctx.setLineDash([]);
+        const bandTop = Math.min(yPrev, yOpen);
+        const bandH = Math.max(2, Math.abs(yOpen - yPrev));
+        ctx.fillStyle = isUp ? 'rgba(239, 86, 86, 0.14)' : 'rgba(80, 200, 150, 0.14)';
+        ctx.fillRect(gx - 3, bandTop, 6, bandH);
+
+        // Pill tag: Day 2 跳空 +9.2% / Day 2 低开 -10.4%
+        const label = isUp
+          ? `Day ${gap.day} 跳空 +${(gap.gapPct * 100).toFixed(1)}%`
+          : `Day ${gap.day} 低开 ${(gap.gapPct * 100).toFixed(1)}%`;
+        ctx.font = '700 10px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
+        const tw = ctx.measureText(label).width;
+        const pillW = tw + 12;
+        const pillH = 18;
+        const clampedX = Math.max(8, Math.min(canvasW - 50 - pillW, gx - pillW / 2));
+        const pillY = topY - 12;
+
+        ctx.beginPath();
+        ctx.roundRect(clampedX, pillY, pillW, pillH, 6);
+        ctx.fillStyle = isUp ? 'rgba(239, 86, 86, 0.22)' : 'rgba(80, 200, 150, 0.22)';
+        ctx.fill();
+        ctx.strokeStyle = isUp ? 'rgba(255, 110, 102, 0.5)' : 'rgba(92, 219, 165, 0.5)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.fillStyle = isUp ? '#ff9690' : '#85ecc0';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, clampedX + pillW / 2, pillY + pillH / 2 + 0.5);
+      }
       ctx.restore();
     }
   }

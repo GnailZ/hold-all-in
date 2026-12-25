@@ -1,3 +1,4 @@
+import type { CompactOhlcv, RealMarketSlice } from './realMarketData';
 import { createRng } from './scenarios';
 import type {
   Candle,
@@ -26,6 +27,22 @@ interface ActiveCandlePlan {
   pinbarSpikeDepth: number;
 }
 
+interface ActiveRealCandlePlan {
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  firstTarget: number;
+  secondTarget: number;
+  t1: number;
+  t2: number;
+  visitedFirst: boolean;
+  visitedSecond: boolean;
+  wobblePhase: number;
+  wobbleFreq: number;
+}
+
 interface NewsShockOverride {
   remainingCandles: number;
   driftPerCandle: number;
@@ -42,6 +59,8 @@ interface ActiveFakeoutRuntime {
 
 export interface MarketResetOptions {
   scenario?: HistoricalScenario | null;
+  realSlice?: RealMarketSlice | null;
+  demoRealSlice?: RealMarketSlice | null;
   seed?: number | null;
   newsEvents?: NewsEventSpec[];
 }
@@ -53,19 +72,19 @@ export interface MarketStepResult {
   roundComplete: boolean;
   overnightCloseStarted: boolean;
   overnightGapOpened: OvernightGapMarker | null;
+  realGapOpened: OvernightGapMarker | null;
 }
 
 /**
- * Real-Market Friction & Monster-Stock Engine (v3)
- * Features:
- * - 4 Trading Days per round with 3 Overnight Gaps (0.5s halt + 2.5s pre-close warning)
- * - Scripted & procedural Fakeout (诱多画门) and Washout Pin Bar (洗盘插针) patterns
- * - Insider front-run pre-moves for Lagged Breaking News (📡 延迟快讯)
- * - Balanced Classic Random archetypes (bull, grinding bear, range whipsaw, pig-butchering, V-crash)
- * - 100% deterministic seeded runs for Daily Challenge
+ * Real-Market Friction & Native Historical K-Line Engine (v4)
+ * Supports:
+ * - Native Real Historical OHLCV Daily K-Lines (120 real trading days, exact O/H/L/C/V, native open gaps)
+ * - Scripted 4-Day Historical Scenarios & Classic Random with overnight halts, news & patterns
  */
 export class MonsterMarket {
-  public static readonly CANDLE_DURATION = 0.45; // seconds per candle
+  public static readonly CANDLE_DURATION = 0.45; // seconds per candle (scripted modes)
+  public static readonly REAL_CANDLE_DURATION = 0.44; // seconds per real daily bar (~52.8s for 120 bars)
+  public static readonly REAL_GAP_MARKER_THRESHOLD = 0.025; // >= 2.5% native open gap renders marker
   public static readonly DEFAULT_ROUND_CANDLES = 124; // ~56 seconds + 1.5s overnight halts
   public static readonly LEAD_IN_CANDLES = 24;
   public static readonly DAY_CLOSE_CANDLES = [30, 60, 90] as const;
@@ -98,6 +117,9 @@ export class MonsterMarket {
   private segIdx = 0;
   private segRemaining = 0;
   private plan!: ActiveCandlePlan;
+  private realPlan: ActiveRealCandlePlan | null = null;
+  private activeRealSlice: RealMarketSlice | null = null;
+  private activeRealBarIdx = 0;
   private isDemo: boolean;
 
   private rng: () => number = () => Math.random();
@@ -124,9 +146,28 @@ export class MonsterMarket {
     return Math.floor(this.randRange(min, max + 1));
   }
 
+  public isRealMode(): boolean {
+    return this.activeRealSlice !== null;
+  }
+
+  public getTotalDays(): number {
+    return this.activeRealSlice ? this.activeRealSlice.bars.length : MonsterMarket.TOTAL_DAYS;
+  }
+
+  public getCandleDuration(): number {
+    return this.activeRealSlice
+      ? MonsterMarket.REAL_CANDLE_DURATION
+      : MonsterMarket.CANDLE_DURATION;
+  }
+
   public reset(demo: boolean, opts?: MarketResetOptions): void {
     this.isDemo = demo;
     this.activeScenario = opts?.scenario ?? null;
+    this.activeRealSlice = demo
+      ? (opts?.demoRealSlice ?? opts?.realSlice ?? null)
+      : (opts?.realSlice ?? null);
+    this.activeRealBarIdx = 0;
+    this.realPlan = null;
     this.activeSeed = opts?.seed ?? null;
     this.scheduledNewsEvents = opts?.newsEvents ? opts.newsEvents.map((n) => ({ ...n })) : [];
     this.newsShock = null;
@@ -142,6 +183,28 @@ export class MonsterMarket {
     this.triggeredPatternKeys.clear();
     this.activeFakeout = null;
     this.triggeredPreMoveIds.clear();
+
+    // Native Real Historical OHLCV Mode
+    if (this.activeRealSlice) {
+      this.roundTotalCandles = this.activeRealSlice.bars.length;
+      this.scriptedGaps = [];
+      this.patterns = [];
+      this.segments = [];
+
+      // Deterministic intraday path RNG (seeded per slice/daily seed so intraday ticks are consistent)
+      const sliceSeed =
+        this.activeSeed !== null
+          ? this.activeSeed
+          : this.activeRealSlice.id.split('').reduce((acc, ch) => ((acc * 31 + ch.charCodeAt(0)) >>> 0), 2166136261);
+      this.rng = createRng(sliceSeed);
+
+      this.candles = this.buildRealLeadInCandles(this.activeRealSlice.pre);
+      this.roundStartCandleIndex = this.candles.length;
+      this.basePrice = this.activeRealSlice.bars[0][0] * 100;
+      this.activeRealBarIdx = 0;
+      this.startNextRealCandle(0, false);
+      return;
+    }
 
     if (this.activeScenario) {
       this.roundTotalCandles = this.activeScenario.roundCandles;
@@ -192,10 +255,18 @@ export class MonsterMarket {
   }
 
   /**
-   * Seamlessly convert ongoing demo chart into a live round without visual jump.
+   * Seamlessly convert ongoing demo chart into a live round without visual jump
+   * (for real K-line modes, cleanly initializes the actual blind-test slice from Day 1 open).
    */
   public transitionDemoToLive(opts?: MarketResetOptions): void {
+    if (opts?.realSlice) {
+      this.reset(false, opts);
+      return;
+    }
+
     this.isDemo = false;
+    this.activeRealSlice = null;
+    this.realPlan = null;
     this.newsShock = null;
     if (opts !== undefined) {
       this.activeScenario = opts.scenario ?? null;
@@ -657,7 +728,241 @@ export class MonsterMarket {
     }
   }
 
+  private classifyRealCandlePhase(open: number, high: number, low: number, close: number): MarketPhase {
+    const ret = open > 0 ? (close - open) / open : 0;
+    const range = open > 0 ? (high - low) / open : 0;
+    if (ret <= -0.045) return 'crash';
+    if (ret >= 0.045) return 'parabolic';
+    if (ret <= -0.018) return 'shakeout';
+    if (ret >= 0.018) return 'rally';
+    if (range >= 0.055) return 'divergence';
+    return 'consolidation';
+  }
+
+  private isRealPinbar(open: number, high: number, low: number, close: number): boolean {
+    const totalRange = high - low;
+    if (open <= 0 || totalRange <= 0) return false;
+    const lowerWick = Math.min(open, close) - low;
+    return lowerWick / open >= 0.045 && lowerWick / totalRange >= 0.52 && (close - low) / totalRange >= 0.55;
+  }
+
+  private buildRealLeadInCandles(pre: readonly CompactOhlcv[]): Candle[] {
+    const out: Candle[] = [];
+    for (let i = 0; i < pre.length; i++) {
+      const [oRaw, hRaw, lRaw, cRaw, v] = pre[i];
+      const open = oRaw * 100;
+      const high = hRaw * 100;
+      const low = lRaw * 100;
+      const close = cRaw * 100;
+      const prevClose = i > 0 ? pre[i - 1][3] * 100 : open;
+      const gapPct = prevClose > 0 ? (open - prevClose) / prevClose : 0;
+      out.push({
+        index: i,
+        open,
+        high,
+        low,
+        close,
+        volume: v,
+        phase: this.classifyRealCandlePhase(open, high, low, close),
+        isPinbar: this.isRealPinbar(open, high, low, close),
+        isGapOpen: i > 0 && Math.abs(gapPct) >= MonsterMarket.REAL_GAP_MARKER_THRESHOLD,
+      });
+    }
+    return out;
+  }
+
+  private startNextRealCandle(barIdx: number, recordGap: boolean): OvernightGapMarker | null {
+    const slice = this.activeRealSlice!;
+    const raw = slice.bars[barIdx];
+    const open = raw[0] * 100;
+    const high = raw[1] * 100;
+    const low = raw[2] * 100;
+    const close = raw[3] * 100;
+    const volume = raw[4];
+
+    const prevCandle = this.candles.length > 0 ? this.candles[this.candles.length - 1] : null;
+    const prevClose = prevCandle ? prevCandle.close : open;
+    const gapPct = prevClose > 0 ? (open - prevClose) / prevClose : 0;
+    const isRealGap = recordGap && Math.abs(gapPct) >= MonsterMarket.REAL_GAP_MARKER_THRESHOLD;
+
+    // Realistic intraday extremum order:
+    // Bullish days ~65% dip to low first then rally to high; Bearish days ~65% push to high first then dump to low.
+    const isBull = close >= open;
+    const lowFirst = isBull ? this.rng() < 0.65 : this.rng() < 0.35;
+    const firstTarget = lowFirst ? low : high;
+    const secondTarget = lowFirst ? high : low;
+
+    this.realPlan = {
+      open,
+      high,
+      low,
+      close,
+      volume,
+      firstTarget,
+      secondTarget,
+      t1: this.randRange(0.24, 0.38),
+      t2: this.randRange(0.62, 0.78),
+      visitedFirst: false,
+      visitedSecond: false,
+      wobblePhase: this.randRange(0, Math.PI * 2),
+      wobbleFreq: this.randRange(10, 18),
+    };
+
+    const nextIndex = prevCandle ? prevCandle.index + 1 : 0;
+    this.currentCandle = {
+      index: nextIndex,
+      open,
+      high: open,
+      low: open,
+      close: open,
+      volume: volume * 0.22,
+      phase: this.classifyRealCandlePhase(open, high, low, close),
+      isPinbar: this.isRealPinbar(open, high, low, close),
+      isGapOpen: isRealGap,
+    };
+
+    if (isRealGap && !this.isDemo) {
+      const marker: OvernightGapMarker = {
+        day: barIdx + 1,
+        candleIndex: nextIndex,
+        prevClose,
+        openPrice: open,
+        gapPct,
+        isRealGap: true,
+      };
+      this.overnightGaps.push(marker);
+      return marker;
+    }
+    return null;
+  }
+
+  private stepRealMarket(dt: number): MarketStepResult {
+    const slice = this.activeRealSlice!;
+    const prevPrice = this.currentCandle.close;
+    let candleClosed = false;
+    let realGapOpened: OvernightGapMarker | null = null;
+
+    this.candleProgress += dt / MonsterMarket.REAL_CANDLE_DURATION;
+
+    if (this.candleProgress >= 1) {
+      const rp = this.realPlan!;
+      // Strictly guarantee exact historical OHLCV on close
+      this.currentCandle.open = rp.open;
+      this.currentCandle.high = rp.high;
+      this.currentCandle.low = rp.low;
+      this.currentCandle.close = rp.close;
+      this.currentCandle.volume = rp.volume;
+      this.candles.push({ ...this.currentCandle });
+
+      if (this.isDemo && this.candles.length > 220) {
+        this.candles.shift();
+      }
+
+      candleClosed = true;
+      this.activeRealBarIdx += 1;
+
+      if (!this.isDemo) {
+        this.roundCandlesElapsed += 1;
+        this.currentDay = Math.min(this.roundTotalCandles, this.roundCandlesElapsed + 1);
+      }
+
+      if (!this.isDemo && this.roundCandlesElapsed >= this.roundTotalCandles) {
+        this.candleProgress = 0;
+        return {
+          candleClosed: true,
+          price: this.currentCandle.close,
+          prevPrice,
+          roundComplete: true,
+          overnightCloseStarted: false,
+          overnightGapOpened: null,
+          realGapOpened: null,
+        };
+      }
+
+      // Loop seamlessly in demo mode
+      if (this.activeRealBarIdx >= slice.bars.length) {
+        this.activeRealBarIdx = 0;
+      }
+
+      this.candleProgress = this.candleProgress % 1;
+      realGapOpened = this.startNextRealCandle(this.activeRealBarIdx, true);
+
+      // If a real native gap occurred on the opening tick, report the exact opening price first
+      if (realGapOpened) {
+        this.candleProgress = Math.min(this.candleProgress, 0.04);
+        return {
+          candleClosed: true,
+          price: this.currentCandle.open,
+          prevPrice,
+          roundComplete: false,
+          overnightCloseStarted: false,
+          overnightGapOpened: null,
+          realGapOpened,
+        };
+      }
+    }
+
+    const rp = this.realPlan!;
+    const t = Math.min(1, Math.max(0, this.candleProgress));
+    const smoothstep = (u: number) => u * u * (3 - 2 * u);
+
+    let price: number;
+    let segU = 0;
+    if (t < rp.t1) {
+      segU = rp.t1 > 0 ? t / rp.t1 : 1;
+      price = rp.open + (rp.firstTarget - rp.open) * smoothstep(segU);
+    } else if (t < rp.t2) {
+      if (!rp.visitedFirst) {
+        rp.visitedFirst = true;
+        price = rp.firstTarget;
+      } else {
+        segU = (t - rp.t1) / Math.max(0.01, rp.t2 - rp.t1);
+        price = rp.firstTarget + (rp.secondTarget - rp.firstTarget) * smoothstep(segU);
+      }
+    } else {
+      if (!rp.visitedFirst) {
+        rp.visitedFirst = true;
+        this.currentCandle.high = Math.max(this.currentCandle.high, rp.firstTarget);
+        this.currentCandle.low = Math.min(this.currentCandle.low, rp.firstTarget);
+      }
+      if (!rp.visitedSecond) {
+        rp.visitedSecond = true;
+        price = rp.secondTarget;
+      } else {
+        segU = (t - rp.t2) / Math.max(0.01, 1 - rp.t2);
+        price = rp.secondTarget + (rp.close - rp.secondTarget) * smoothstep(segU);
+      }
+    }
+
+    // Subtle intraday tape noise strictly bounded inside [low, high]
+    const span = rp.high - rp.low;
+    if (span > 0 && segU > 0 && segU < 1) {
+      const micro = Math.sin(t * rp.wobbleFreq + rp.wobblePhase) * span * 0.055 * Math.sin(segU * Math.PI);
+      price += micro;
+    }
+    price = Math.max(rp.low, Math.min(rp.high, price));
+
+    this.currentCandle.close = price;
+    if (price > this.currentCandle.high) this.currentCandle.high = price;
+    if (price < this.currentCandle.low) this.currentCandle.low = price;
+    this.currentCandle.volume = rp.volume * (0.22 + 0.78 * t);
+
+    return {
+      candleClosed,
+      price,
+      prevPrice,
+      roundComplete: false,
+      overnightCloseStarted: false,
+      overnightGapOpened: null,
+      realGapOpened,
+    };
+  }
+
   public step(dt: number): MarketStepResult {
+    if (this.activeRealSlice && this.realPlan) {
+      return this.stepRealMarket(dt);
+    }
+
     const prevPrice = this.currentCandle.close;
 
     // Handle active 0.5s overnight market close halt
@@ -671,6 +976,7 @@ export class MonsterMarket {
           roundComplete: false,
           overnightCloseStarted: false,
           overnightGapOpened: null,
+          realGapOpened: null,
         };
       }
 
@@ -703,6 +1009,7 @@ export class MonsterMarket {
         roundComplete: false,
         overnightCloseStarted: false,
         overnightGapOpened: gapMarker,
+        realGapOpened: null,
       };
     }
 
@@ -736,6 +1043,7 @@ export class MonsterMarket {
           roundComplete: true,
           overnightCloseStarted: false,
           overnightGapOpened: null,
+          realGapOpened: null,
         };
       }
 
@@ -755,6 +1063,7 @@ export class MonsterMarket {
           roundComplete: false,
           overnightCloseStarted: true,
           overnightGapOpened: null,
+          realGapOpened: null,
         };
       }
 
@@ -797,6 +1106,7 @@ export class MonsterMarket {
       roundComplete: false,
       overnightCloseStarted: false,
       overnightGapOpened: null,
+      realGapOpened: null,
     };
   }
 
@@ -808,9 +1118,9 @@ export class MonsterMarket {
     return (price - this.basePrice) / this.basePrice;
   }
 
-  /** Seconds until the next trading-day close (returns null if > 2.5s away, in demo, on last day, or already halted) */
+  /** Seconds until the next trading-day close (returns null in real mode, demo, > 2.5s away, on last day, or halted) */
   public getPreCloseWarningSec(): number | null {
-    if (this.isDemo || this.overnightPauseRemaining > 0) return null;
+    if (this.isDemo || this.activeRealSlice || this.overnightPauseRemaining > 0) return null;
     const elapsedExact = this.roundCandlesElapsed + this.candleProgress;
     for (const boundary of MonsterMarket.DAY_CLOSE_CANDLES) {
       if (boundary > elapsedExact && boundary < this.roundTotalCandles) {
@@ -823,7 +1133,7 @@ export class MonsterMarket {
 
   /** Peak-to-current drop percentage over recent ~1.5s window (used for waterfall slippage & limit-down detection) */
   public getRecentDropPct(windowSec = 1.5): number {
-    const lookbackCandles = Math.max(2, Math.ceil(windowSec / MonsterMarket.CANDLE_DURATION));
+    const lookbackCandles = Math.max(2, Math.ceil(windowSec / this.getCandleDuration()));
     const start = Math.max(0, this.candles.length - lookbackCandles);
     let maxP = Math.max(this.currentCandle.open, this.currentCandle.high);
     for (let i = start; i < this.candles.length; i++) {
@@ -876,17 +1186,20 @@ export class MonsterMarket {
   }
 
   public getRemainingSeconds(): number {
-    if (this.isDemo) return this.roundTotalCandles * MonsterMarket.CANDLE_DURATION;
+    const dur = this.getCandleDuration();
+    if (this.isDemo) return this.roundTotalCandles * dur;
     const remCandles = Math.max(
       0,
       this.roundTotalCandles - (this.roundCandlesElapsed + this.candleProgress),
     );
-    return remCandles * MonsterMarket.CANDLE_DURATION + this.overnightPauseRemaining;
+    return remCandles * dur + this.overnightPauseRemaining;
   }
 
   /** Returns the full set of round candles (including the live candle) for poster thumbnail */
   public getRoundCandlesSnapshot(): Candle[] {
-    const start = Math.max(0, this.roundStartCandleIndex - 4);
+    const start = this.activeRealSlice
+      ? this.roundStartCandleIndex
+      : Math.max(0, this.roundStartCandleIndex - 4);
     const slice = this.candles.filter((c) => c.index >= start);
     if (slice.length === 0 || slice[slice.length - 1].index !== this.currentCandle.index) {
       slice.push({ ...this.currentCandle });

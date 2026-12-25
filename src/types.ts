@@ -1,6 +1,8 @@
+import type { RealMarketCategory, RealMarketRegime } from './realMarketData';
+
 export type GameMode = 'demo' | 'playing' | 'ended';
 
-export type PlayMode = 'history' | 'daily' | 'classic';
+export type PlayMode = 'real' | 'daily-real' | 'history' | 'classic';
 
 export type LeverageTier = 1 | 3 | 5;
 
@@ -49,11 +51,13 @@ export interface OvernightGapSpec {
 }
 
 export interface OvernightGapMarker {
-  day: number; // 2, 3, 4
+  day: number; // 2, 3, 4 for scripted; 2..120 for real daily K-line
   candleIndex: number; // absolute candle index of first candle of the new day
   prevClose: number;
   openPrice: number;
   gapPct: number;
+  /** True when originating from a native real historical daily open gap */
+  isRealGap?: boolean;
 }
 
 export interface MarketPatternEvent {
@@ -242,12 +246,31 @@ export interface PosterRoundData {
 export interface RoundSummary {
   id: string;
   timestamp: number;
-  playMode: PlayMode;
+  playMode: PlayMode | 'daily';
   dailyDate?: string;
   scenarioId?: string;
   scenarioTitle?: string;
   scenarioComment?: string;
   eraHint?: string;
+  // v4 Real native K-line reveal metadata
+  realSliceId?: string;
+  realSymbol?: string;
+  realName?: string;
+  realMarket?: RealMarketCategory;
+  realStartDate?: string;
+  realEndDate?: string;
+  realRegime?: RealMarketRegime;
+  realRegimeLabel?: string;
+  realMaxDrawdownPct?: number;
+  realAmplitudePct?: number;
+  realUnlockedCount?: number;
+  totalRealSlices?: number;
+  // v4 Buy & Hold (躺平死拿) benchmark comparison
+  buyHoldReturnPct: number;
+  buyHoldFinalEquity: number;
+  buyHoldPnl: number;
+  alphaPct: number;
+  beatBuyHold: boolean;
   finalEquity: number;
   initialEquity: number;
   totalReturnPct: number;
@@ -297,4 +320,9 @@ export interface HistoryStore {
   records: RoundSummary[];
   unlockedScenarioIds: string[];
   dailyRecords: Record<string, DailyRecord>;
+  // v4 Real K-line blind test cumulative tracking
+  unlockedRealSliceIds: string[];
+  dailyRealRecords: Record<string, DailyRecord>;
+  realRoundsCount: number;
+  realBeatBuyHoldCount: number;
 }

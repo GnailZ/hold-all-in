@@ -1,6 +1,7 @@
 import './style.css';
-import { HoldAllInGame } from './game';
+import { HoldAllInGame, getBuyHoldVerdict } from './game';
 import { buildShareText, downloadPosterPng, renderPosterCanvas } from './poster';
+import { REAL_MARKET_SLICES } from './realMarket';
 import { HISTORICAL_SCENARIOS, getTodayDateKey } from './scenarios';
 import type { LeverageTier, PlayMode, PosterRoundData, RoundSummary } from './types';
 
@@ -98,6 +99,8 @@ function bootstrap(): void {
   const revealKicker = byId<HTMLSpanElement>('revealKicker');
   const revealProgress = byId<HTMLSpanElement>('revealProgress');
   const revealTitle = byId<HTMLDivElement>('revealTitle');
+  const revealSubDate = byId<HTMLDivElement>('revealSubDate');
+  const revealTags = byId<HTMLDivElement>('revealTags');
   const revealComment = byId<HTMLDivElement>('revealComment');
   const resultTag = byId<HTMLSpanElement>('resultTag');
   const resultBeatPill = byId<HTMLSpanElement>('resultBeatPill');
@@ -105,6 +108,14 @@ function bootstrap(): void {
   const resultQuote = byId<HTMLParagraphElement>('resultQuote');
   const resultEquity = byId<HTMLDivElement>('resultEquity');
   const resultReturn = byId<HTMLDivElement>('resultReturn');
+  const buyHoldPkBox = byId<HTMLDivElement>('buyHoldPkBox');
+  const pkYourReturn = byId<HTMLSpanElement>('pkYourReturn');
+  const pkYourSub = byId<HTMLSpanElement>('pkYourSub');
+  const pkBhReturn = byId<HTMLSpanElement>('pkBhReturn');
+  const pkBhSub = byId<HTMLSpanElement>('pkBhSub');
+  const pkVerdict = byId<HTMLDivElement>('pkVerdict');
+  const pkAlphaBadge = byId<HTMLSpanElement>('pkAlphaBadge');
+  const pkAlphaComment = byId<HTMLParagraphElement>('pkAlphaComment');
   const statTrades = byId<HTMLSpanElement>('statTrades');
   const statBestTrade = byId<HTMLSpanElement>('statBestTrade');
   const statMaxDodged = byId<HTMLSpanElement>('statMaxDodged');
@@ -119,11 +130,15 @@ function bootstrap(): void {
   // History & Compendium Modal
   const historyModal = byId<HTMLDivElement>('historyModal');
   const historySummary = byId<HTMLParagraphElement>('historySummary');
+  const realBeatStatsBar = byId<HTMLDivElement>('realBeatStatsBar');
   const tabRecords = byId<HTMLButtonElement>('tabRecords');
+  const tabRealCompendium = byId<HTMLButtonElement>('tabRealCompendium');
+  const realCompendiumTabCount = byId<HTMLSpanElement>('realCompendiumTabCount');
   const tabCompendium = byId<HTMLButtonElement>('tabCompendium');
   const compendiumTabCount = byId<HTMLSpanElement>('compendiumTabCount');
   const dailyStatusBar = byId<HTMLDivElement>('dailyStatusBar');
   const historyList = byId<HTMLDivElement>('historyList');
+  const realCompendiumList = byId<HTMLDivElement>('realCompendiumList');
   const compendiumList = byId<HTMLDivElement>('compendiumList');
   const btnCloseHistory = byId<HTMLButtonElement>('btnCloseHistory');
   const btnCloseHistoryBottom = byId<HTMLButtonElement>('btnCloseHistoryBottom');
@@ -135,7 +150,7 @@ function bootstrap(): void {
   let lastNewsIdRendered: string | null = null;
   let currentResultSummary: RoundSummary | null = null;
   let currentPosterData: PosterRoundData | null = null;
-  let historyTab: 'records' | 'compendium' = 'records';
+  let historyTab: 'records' | 'real-compendium' | 'compendium' = 'records';
 
   const clearStickyCallouts = () => {
     stickyCallouts.forEach(({ el, timer }) => {
@@ -292,34 +307,75 @@ function bootstrap(): void {
     btnSavePoster.textContent = '保存战绩图';
     btnCopyShare.textContent = '复制战绩';
 
-    if (summary.scenarioTitle) {
+    const isRealRound = Boolean(summary.realSymbol && summary.realName);
+
+    if (isRealRound) {
       revealBox.hidden = false;
+      revealBox.classList.add('is-real-reveal');
       revealKicker.textContent =
-        summary.playMode === 'daily' && summary.dailyDate
-          ? `✦ 每日挑战 #${summary.dailyDate}`
-          : '✦ 历史名场面揭晓';
+        summary.playMode === 'daily-real' && summary.dailyDate
+          ? `✦ 每日真盘 #${summary.dailyDate}`
+          : '✦ 真实历史实盘揭晓';
+      const realUnlocked = summary.realUnlockedCount ?? 0;
+      const realTotal = summary.totalRealSlices ?? REAL_MARKET_SLICES.length;
+      revealProgress.textContent = summary.isNewUnlock
+        ? `NEW · 真盘图鉴 ${realUnlocked}/${realTotal}`
+        : `真盘图鉴 ${realUnlocked}/${realTotal}`;
+      revealTitle.textContent = `${summary.realName} (${summary.realSymbol})`;
+      revealSubDate.hidden = false;
+      revealSubDate.textContent = `${summary.realStartDate} ~ ${summary.realEndDate} · 真实日K`;
+
+      revealTags.hidden = false;
+      revealTags.innerHTML = '';
+      const addChip = (text: string, cls: string) => {
+        const span = document.createElement('span');
+        span.className = `reveal-chip ${cls}`;
+        span.textContent = text;
+        revealTags.appendChild(span);
+      };
+      if (summary.realMarket) addChip(summary.realMarket, 'chip-market');
+      if (summary.realRegimeLabel) {
+        addChip(summary.realRegimeLabel, `chip-regime-${summary.realRegime ?? 'range'}`);
+      }
+      if (typeof summary.realMaxDrawdownPct === 'number') {
+        addChip(`最大回撤 -${(summary.realMaxDrawdownPct * 100).toFixed(1)}%`, 'chip-meta');
+      }
+      revealComment.hidden = true;
+      revealComment.textContent = '';
+    } else if (summary.scenarioTitle) {
+      revealBox.hidden = false;
+      revealBox.classList.remove('is-real-reveal');
+      revealKicker.textContent = '✦ 历史名场面揭晓';
       const unlocked = summary.unlockedCount ?? 0;
       const total = summary.totalScenarios ?? HISTORICAL_SCENARIOS.length;
       revealProgress.textContent = summary.isNewUnlock
-        ? `NEW · 图鉴 ${unlocked}/${total}`
+        ? `NEW · 剧本 ${unlocked}/${total}`
         : `已解锁 ${unlocked}/${total}`;
       revealTitle.textContent = summary.scenarioTitle;
+      revealSubDate.hidden = true;
+      revealTags.hidden = true;
+      revealComment.hidden = false;
       revealComment.textContent = summary.scenarioComment ? `“${summary.scenarioComment}”` : '';
     } else {
       revealBox.hidden = true;
+      revealBox.classList.remove('is-real-reveal');
     }
 
     resultTag.textContent = summary.pinbarLiquidated
       ? '💥 插针定点爆破'
       : summary.overnightLiquidated
-        ? '💥 隔夜跳空穿仓'
+        ? isRealRound
+          ? '💥 真实跳空穿仓'
+          : '💥 隔夜跳空穿仓'
         : summary.liquidated
           ? '💥 强平爆仓'
           : summary.busted
             ? '爆仓出局'
-            : summary.playMode === 'daily' && summary.dailyDate
-              ? `每日挑战 #${summary.dailyDate}`
-              : '本局结算';
+            : summary.playMode === 'daily-real' && summary.dailyDate
+              ? `每日真盘 #${summary.dailyDate}`
+              : isRealRound
+                ? '120日真盘结算'
+                : '本局结算';
     resultTag.classList.toggle('is-liquidated', summary.liquidated);
     resultBeatPill.textContent = `跑赢 ${summary.beatPct}% 散户`;
 
@@ -337,6 +393,30 @@ function bootstrap(): void {
 
     resultReturn.textContent = `${formatSignedPct(summary.totalReturnPct)} (${formatSignedYuan(summary.totalPnl)})`;
     resultReturn.className = `result-hero-return tabular-nums ${equityTone}`;
+
+    // Core PK: Your Return vs Buy & Hold (开局躺平死拿)
+    const drag = summary.totalRealityDrag ?? 0;
+    const bhRet = Number.isFinite(summary.buyHoldReturnPct) ? summary.buyHoldReturnPct : 0;
+    const bhPnl = Number.isFinite(summary.buyHoldPnl)
+      ? summary.buyHoldPnl
+      : Math.round(summary.initialEquity * bhRet);
+    const verdict = getBuyHoldVerdict(summary);
+
+    buyHoldPkBox.className = `pk-box is-${verdict.variant} ${isRealRound ? 'is-real-pk' : ''}`;
+    pkYourReturn.textContent = formatSignedPct(summary.totalReturnPct);
+    pkYourReturn.className = `pk-col-val tabular-nums ${equityTone}`;
+    pkYourSub.textContent = `交易 ${summary.tradeCount} 笔 · 摩擦 ${drag > 0 ? `-${formatYuan(drag)}` : '¥0'}`;
+
+    pkBhReturn.textContent = formatSignedPct(bhRet);
+    pkBhReturn.className = `pk-col-val tabular-nums ${bhRet >= 0 ? 'text-profit' : 'text-loss'}`;
+    pkBhSub.textContent =
+      bhPnl >= 0
+        ? `0 笔操作 · 躺着赚 ${formatYuan(bhPnl)}`
+        : `0 笔操作 · 躺亏 ${formatYuan(Math.abs(bhPnl))}`;
+
+    pkVerdict.className = `pk-verdict is-${verdict.variant}`;
+    pkAlphaBadge.textContent = verdict.badgeText;
+    pkAlphaComment.textContent = `“${verdict.comment}”`;
 
     statTrades.textContent =
       summary.tradeCount > 0
@@ -370,8 +450,7 @@ function bootstrap(): void {
       statMaxLeverage.className = 'stat-val tabular-nums';
     }
 
-    // v3 Reality Friction & Slippage Cost cell
-    const drag = summary.totalRealityDrag ?? 0;
+    // Reality Friction & Slippage Cost cell
     const fee = summary.totalFrictionCost ?? 0;
     const slip = summary.totalSlippageCost ?? 0;
     statRealityDrag.textContent = drag > 0 ? `-${formatYuan(drag)}` : '¥0';
@@ -379,7 +458,7 @@ function bootstrap(): void {
       drag > 0 ? 'stat-val tabular-nums text-amber' : 'stat-val tabular-nums';
     const overnightSuffix =
       summary.overnightTradesCount > 0
-        ? ` · 隔夜 ${formatSignedYuan(summary.overnightNetPnl)}`
+        ? ` · 跳空 ${formatSignedYuan(summary.overnightNetPnl)}`
         : '';
     statRealityBreakdown.textContent = `手续费 ${formatYuan(fee)} · 滑点 ${formatYuan(slip)}${overnightSuffix}`;
 
@@ -390,31 +469,47 @@ function bootstrap(): void {
     const store = HoldAllInGame.loadHistory();
     const unlockedCount = store.unlockedScenarioIds.length;
     const totalScenarios = HISTORICAL_SCENARIOS.length;
-    historySummary.textContent = `历史最高 ${formatYuan(store.bestEquity)} · 共 ${store.totalRounds} 局 · 图鉴 ${unlockedCount}/${totalScenarios}`;
+    const realUnlockedCount = store.unlockedRealSliceIds.length;
+    const totalReal = REAL_MARKET_SLICES.length;
+    historySummary.textContent = `历史最高 ${formatYuan(store.bestEquity)} · 共 ${store.totalRounds} 局 · 真盘 ${realUnlockedCount}/${totalReal}`;
+    realCompendiumTabCount.textContent = `(${realUnlockedCount}/${totalReal})`;
     compendiumTabCount.textContent = `(${unlockedCount}/${totalScenarios})`;
 
+    const beatRatePct =
+      store.realRoundsCount > 0
+        ? Math.round((store.realBeatBuyHoldCount / store.realRoundsCount) * 100)
+        : 0;
+    realBeatStatsBar.textContent = `真盘盲测 ${store.realRoundsCount} 局 · 跑赢躺平死拿 ${store.realBeatBuyHoldCount} 局（${beatRatePct}%）`;
+
     const today = getTodayDateKey();
-    const todayRec = store.dailyRecords[today];
+    const todayRec = store.dailyRealRecords[today];
     if (todayRec?.completed) {
       dailyStatusBar.hidden = false;
-      dailyStatusBar.textContent = `今日挑战 #${today} 已完成 · 最高 ${formatYuan(todayRec.bestEquity)} (${formatSignedPct(todayRec.bestReturnPct)}) · 已战 ${todayRec.attempts} 次`;
+      dailyStatusBar.textContent = `今日真盘 #${today} 已完成 · 最高 ${formatYuan(todayRec.bestEquity)} (${formatSignedPct(todayRec.bestReturnPct)}) · 已战 ${todayRec.attempts} 次`;
     } else {
       dailyStatusBar.hidden = true;
     }
 
     const showRecords = historyTab === 'records';
+    const showRealComp = historyTab === 'real-compendium';
+    const showComp = historyTab === 'compendium';
+
     tabRecords.classList.toggle('is-active', showRecords);
     tabRecords.setAttribute('aria-selected', showRecords ? 'true' : 'false');
-    tabCompendium.classList.toggle('is-active', !showRecords);
-    tabCompendium.setAttribute('aria-selected', !showRecords ? 'true' : 'false');
+    tabRealCompendium.classList.toggle('is-active', showRealComp);
+    tabRealCompendium.setAttribute('aria-selected', showRealComp ? 'true' : 'false');
+    tabCompendium.classList.toggle('is-active', showComp);
+    tabCompendium.setAttribute('aria-selected', showComp ? 'true' : 'false');
+
     historyList.hidden = !showRecords;
-    compendiumList.hidden = showRecords;
+    realCompendiumList.hidden = !showRealComp;
+    compendiumList.hidden = !showComp;
 
     historyList.innerHTML = '';
     if (store.records.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'history-empty';
-      empty.textContent = '还没有完成过对局，按住底部按钮开启第一局吧。';
+      empty.textContent = '还没有完成过对局，按住底部按钮开启第一局真实K线盲测吧。';
       historyList.appendChild(empty);
     } else {
       for (const r of store.records) {
@@ -422,18 +517,32 @@ function bootstrap(): void {
         row.className = 'history-row';
         const isProfit = r.totalPnl >= 0;
         const levTxt = r.maxLeverageUsed && r.maxLeverageUsed > 1 ? ` · ${r.maxLeverageUsed}x` : '';
-        const dragTxt = r.totalRealityDrag && r.totalRealityDrag >= 100 ? ` · 摩擦-${formatYuan(r.totalRealityDrag)}` : '';
         const modeTxt =
-          r.playMode === 'daily' && r.dailyDate
-            ? `每日#${r.dailyDate}`
-            : r.playMode === 'classic'
-              ? '经典'
-              : '盲盒';
+          r.playMode === 'daily-real' && r.dailyDate
+            ? `每日真盘#${r.dailyDate}`
+            : r.playMode === 'real'
+              ? '真实K线'
+              : r.playMode === 'daily' && r.dailyDate
+                ? `每日#${r.dailyDate}`
+                : r.playMode === 'classic'
+                  ? '经典'
+                  : '历史剧本';
+        const hasAlpha = typeof r.buyHoldReturnPct === 'number' && Number.isFinite(r.buyHoldReturnPct);
+        const alphaVal = hasAlpha ? (r.alphaPct ?? r.totalReturnPct - r.buyHoldReturnPct) : null;
+        const alphaTxt =
+          alphaVal !== null
+            ? ` · ${alphaVal >= 0 ? '跑赢躺平' : '跑输躺平'}${formatSignedPct(alphaVal)}`
+            : '';
+
+        const subTitle =
+          r.realName && r.realSymbol
+            ? `${r.realName} (${r.realSymbol}) · ${r.realStartDate?.slice(0, 7) ?? ''}`
+            : r.scenarioTitle ?? '';
 
         row.innerHTML = `
           <div class="history-left">
             <span class="history-persona"></span>
-            ${r.scenarioTitle ? `<span class="history-scenario"></span>` : ''}
+            ${subTitle ? `<span class="history-scenario"></span>` : ''}
             <span class="history-meta"></span>
           </div>
           <div class="history-right tabular-nums">
@@ -442,17 +551,52 @@ function bootstrap(): void {
           </div>
         `;
         row.querySelector('.history-persona')!.textContent = r.personaTitle;
-        if (r.scenarioTitle) {
-          row.querySelector('.history-scenario')!.textContent = r.scenarioTitle;
+        if (subTitle) {
+          row.querySelector('.history-scenario')!.textContent = subTitle;
         }
         row.querySelector('.history-meta')!.textContent =
-          `${formatTimestamp(r.timestamp)} · ${modeTxt} · ${r.tradeCount}笔${levTxt}${dragTxt}`;
+          `${formatTimestamp(r.timestamp)} · ${modeTxt} · ${r.tradeCount}笔${levTxt}${alphaTxt}`;
         row.querySelector('.history-equity')!.textContent = formatYuan(r.finalEquity);
         row.querySelector('.history-ret')!.textContent = formatSignedPct(r.totalReturnPct);
         historyList.appendChild(row);
       }
     }
 
+    // Real K-Line 42-Slice Compendium (unlocked cards floated to top for immediate showcase)
+    realCompendiumList.innerHTML = '';
+    const realUnlockedSet = new Set(store.unlockedRealSliceIds);
+    const sortedRealSlices = [...REAL_MARKET_SLICES].sort((a, b) => {
+      const au = realUnlockedSet.has(a.id) ? 0 : 1;
+      const bu = realUnlockedSet.has(b.id) ? 0 : 1;
+      return au - bu;
+    });
+    for (const sl of sortedRealSlices) {
+      const isUnlocked = realUnlockedSet.has(sl.id);
+      const card = document.createElement('div');
+      card.className = `compendium-card ${isUnlocked ? 'is-unlocked' : ''}`;
+      card.innerHTML = `
+        <div class="compendium-top">
+          <span class="compendium-title"></span>
+          <span class="compendium-badge"></span>
+        </div>
+        <div class="compendium-desc"></div>
+      `;
+      card.querySelector('.compendium-title')!.textContent = isUnlocked
+        ? `${sl.name} (${sl.symbol})`
+        : `??? · 未解锁真实历史切片`;
+      const badgeEl = card.querySelector('.compendium-badge')!;
+      if (isUnlocked) {
+        badgeEl.textContent = `${sl.market} · 躺平 ${formatSignedPct(sl.buyHoldReturnPct)}`;
+      } else {
+        badgeEl.textContent = `${sl.market} · 未解锁`;
+      }
+      card.querySelector('.compendium-desc')!.textContent = isUnlocked
+        ? `${sl.startDate} ~ ${sl.endDate} · ${sl.regimeLabel} · 最大回撤 -${(sl.maxDrawdownPct * 100).toFixed(1)}%`
+        : `类型：${sl.regimeLabel}（在「真实K线」或「每日真盘」完成对局即可解锁）`;
+      realCompendiumList.appendChild(card);
+    }
+
+    // Scripted Historical Scenarios 14 Compendium
     compendiumList.innerHTML = '';
     const unlockedSet = new Set(store.unlockedScenarioIds);
     for (const sc of HISTORICAL_SCENARIOS) {
@@ -468,13 +612,13 @@ function bootstrap(): void {
       `;
       card.querySelector('.compendium-title')!.textContent = isUnlocked
         ? sc.title
-        : `??? · 未解锁历史名场面`;
+        : `??? · 未解锁历史剧本`;
       card.querySelector('.compendium-badge')!.textContent = isUnlocked
         ? `${sc.yearLabel} · ${sc.summaryTag}`
         : '未解锁';
       card.querySelector('.compendium-desc')!.textContent = isUnlocked
         ? `“${sc.sharpComment}”`
-        : `线索：${sc.eraHint}（在盲盒历史或每日挑战中完成对局即可解锁）`;
+        : `线索：${sc.eraHint}（在「历史剧本」模式完成对局即可解锁）`;
       compendiumList.appendChild(card);
     }
   };
@@ -840,7 +984,9 @@ function bootstrap(): void {
   });
 
   // History & Compendium Modal Actions
-  const openHistory = (initialTab: 'records' | 'compendium' = 'records') => {
+  const openHistory = (
+    initialTab: 'records' | 'real-compendium' | 'compendium' = 'records',
+  ) => {
     historyTab = initialTab;
     renderHistoryModal();
     historyModal.hidden = false;
@@ -857,6 +1003,12 @@ function bootstrap(): void {
   tabRecords.addEventListener('click', () => {
     game.sound.playSoftClick();
     historyTab = 'records';
+    renderHistoryModal();
+  });
+
+  tabRealCompendium.addEventListener('click', () => {
+    game.sound.playSoftClick();
+    historyTab = 'real-compendium';
     renderHistoryModal();
   });
 
@@ -902,7 +1054,9 @@ function bootstrap(): void {
   btnResultHistory.addEventListener('click', () => {
     game.sound.playSoftClick();
     resultModal.hidden = true;
-    openHistory('compendium');
+    const isReal =
+      currentResultSummary?.playMode === 'real' || currentResultSummary?.playMode === 'daily-real';
+    openHistory(isReal ? 'real-compendium' : 'compendium');
   });
 
   btnSound.addEventListener('click', () => {
@@ -967,7 +1121,23 @@ function bootstrap(): void {
         stockPct: game.market.getStockPct(),
         scenarioId: game.getActiveScenario()?.id ?? null,
         totalScenarios: HISTORICAL_SCENARIOS.length,
+        realSliceId: game.getActiveRealSlice()?.id ?? null,
+        realSliceMeta: game.getActiveRealSlice()
+          ? {
+              id: game.getActiveRealSlice()!.id,
+              symbol: game.getActiveRealSlice()!.symbol,
+              name: game.getActiveRealSlice()!.name,
+              market: game.getActiveRealSlice()!.market,
+              startDate: game.getActiveRealSlice()!.startDate,
+              endDate: game.getActiveRealSlice()!.endDate,
+              regime: game.getActiveRealSlice()!.regime,
+              buyHoldReturnPct: game.getActiveRealSlice()!.buyHoldReturnPct,
+            }
+          : null,
+        totalRealSlices: REAL_MARKET_SLICES.length,
         currentDay: game.market.currentDay,
+        totalDays: game.market.getTotalDays(),
+        isRealMode: game.market.isRealMode(),
         overnightPauseRemaining: game.market.overnightPauseRemaining,
         preCloseWarningSec: game.market.getPreCloseWarningSec(),
         overnightGaps: game.market.overnightGaps,
@@ -995,6 +1165,7 @@ function bootstrap(): void {
     setPlayMode: (m: PlayMode) => game.setPlayMode(m),
     startNewRound: () => game.startNewRound(false),
     selectScenario: (id: string) => game.selectScenarioForTesting(id),
+    selectRealSlice: (id: string) => game.selectRealSliceForTesting(id),
     pressHold: () => game.pressHold(),
     releaseHold: () => game.releaseHold(),
     setLeverage: (tier: LeverageTier) => game.setLeverage(tier),

@@ -2,10 +2,17 @@ import { SoundEngine } from './audio';
 import { KLineChart } from './chart';
 import { MonsterMarket } from './market';
 import {
+  REAL_MARKET_SLICES,
+  getDailyRealSpec,
+  getRealSliceById,
+  pickBlindRealSlice,
+  pickDemoRealSlice,
+  type RealMarketSlice,
+} from './realMarket';
+import {
   HISTORICAL_SCENARIOS,
   createRng,
   generateClassicNewsEvents,
-  getDailyChallengeSpec,
   getScenarioById,
   getTodayDateKey,
   pickBlindBoxScenario,
@@ -104,6 +111,58 @@ function vibrate(pattern: number | number[]): void {
   }
 }
 
+export interface BuyHoldVerdict {
+  badgeText: string;
+  comment: string;
+  variant: 'win' | 'bear-win' | 'lose' | 'tie';
+}
+
+export function getBuyHoldVerdict(summary: RoundSummary): BuyHoldVerdict {
+  const bh = Number.isFinite(summary.buyHoldReturnPct) ? summary.buyHoldReturnPct : 0;
+  const alpha = Number.isFinite(summary.alphaPct) ? summary.alphaPct : summary.totalReturnPct - bh;
+  const alphaStr = `${alpha >= 0 ? '+' : ''}${(alpha * 100).toFixed(1)}%`;
+
+  if (alpha < -0.005) {
+    let comment: string;
+    if (summary.liquidated) {
+      comment = '开局躺平还能剩点本金，你一顿上杠杆直接归零出局';
+    } else if (summary.tradeCount >= 5 && bh >= 0.04 && summary.totalReturnPct < bh * 0.45) {
+      comment = `你用 ${summary.tradeCount} 次精准操作，成功避开了所有涨幅`;
+    } else if (bh >= 0) {
+      comment = '一顿操作猛如虎，不如开局买完去睡觉';
+    } else {
+      comment = '折腾一圈比躺平亏得还多，差价全送给手续费和滑点了';
+    }
+    return {
+      badgeText: `跑输躺平 ${alphaStr}`,
+      comment,
+      variant: 'lose',
+    };
+  }
+
+  if (bh <= -0.15 && alpha >= 0.1) {
+    return {
+      badgeText: `熊市逃生！跑赢躺平 ${alphaStr}`,
+      comment: '大盘腰斩你全身而退，活下来就是顶级操盘手',
+      variant: 'bear-win',
+    };
+  }
+
+  if (alpha >= 0.005) {
+    return {
+      badgeText: `跑赢躺平 ${alphaStr}`,
+      comment: '真·择时大师！在真实噪音里硬生生抠出了超额 Alpha',
+      variant: 'win',
+    };
+  }
+
+  return {
+    badgeText: `与躺平基本打平 (${alphaStr})`,
+    comment: '折腾一圈回到死拿原点，至少在真实波动里稳住了心态',
+    variant: 'tie',
+  };
+}
+
 export class HoldAllInGame {
   public readonly market: MonsterMarket;
   public readonly chart: KLineChart;
@@ -111,11 +170,14 @@ export class HoldAllInGame {
 
   private ui: GameUICallbacks;
   private mode: GameMode = 'demo';
-  private playMode: PlayMode = 'history';
+  private playMode: PlayMode = 'real';
 
-  // Active scenario & deterministic daily challenge state
+  // Active scenario / real slice & deterministic daily challenge state
   private activeScenario: HistoricalScenario | null = null;
+  private activeRealSlice: RealMarketSlice | null = null;
+  private demoRealSlice: RealMarketSlice | null = null;
   private lastScenarioId: string | undefined = undefined;
+  private lastRealSliceId: string | undefined = undefined;
   private dailyDateKey: string | null = null;
   private activeSeed: number | null = null;
 
@@ -169,35 +231,54 @@ export class HoldAllInGame {
     this.sound = new SoundEngine();
     this.chart = new KLineChart(canvas);
 
-    this.prepareScenarioForMode('history');
+    this.prepareScenarioForMode('real');
     this.market = new MonsterMarket(true, {
       scenario: this.activeScenario,
+      realSlice: this.activeRealSlice,
+      demoRealSlice: this.demoRealSlice,
       seed: this.activeSeed,
       newsEvents: this.newsQueue,
     });
     this.emitHud();
   }
 
-  private prepareScenarioForMode(playMode: PlayMode, forcedScenarioId?: string): void {
+  private prepareScenarioForMode(playMode: PlayMode, forcedId?: string): void {
     this.playMode = playMode;
-    if (playMode === 'daily') {
-      const daily = getDailyChallengeSpec(getTodayDateKey());
+    if (playMode === 'daily-real') {
+      const daily = getDailyRealSpec(getTodayDateKey());
       this.dailyDateKey = daily.dateKey;
       this.activeSeed = daily.seed;
-      this.activeScenario = daily.scenario;
-      this.newsQueue = daily.scenario.newsEvents.map((n) => ({ ...n }));
+      this.activeRealSlice = daily.slice;
+      this.demoRealSlice = pickDemoRealSlice(daily.slice.id);
+      this.activeScenario = null;
+      this.newsQueue = [];
+    } else if (playMode === 'real') {
+      const store = HoldAllInGame.loadHistory();
+      const forced = forcedId ? getRealSliceById(forcedId) : undefined;
+      const picked = forced ?? pickBlindRealSlice(store.unlockedRealSliceIds, this.lastRealSliceId);
+      this.dailyDateKey = null;
+      this.activeSeed = null;
+      this.activeRealSlice = picked;
+      this.lastRealSliceId = picked.id;
+      this.demoRealSlice = pickDemoRealSlice(picked.id);
+      this.activeScenario = null;
+      this.newsQueue = [];
     } else if (playMode === 'history') {
       const store = HoldAllInGame.loadHistory();
-      const forced = forcedScenarioId ? getScenarioById(forcedScenarioId) : undefined;
+      const forced = forcedId ? getScenarioById(forcedId) : undefined;
       const picked = forced ?? pickBlindBoxScenario(store.unlockedScenarioIds, this.lastScenarioId);
       this.dailyDateKey = null;
       this.activeSeed = null;
+      this.activeRealSlice = null;
+      this.demoRealSlice = null;
       this.activeScenario = picked;
       this.lastScenarioId = picked.id;
       this.newsQueue = picked.newsEvents.map((n) => ({ ...n }));
     } else {
       this.dailyDateKey = null;
       this.activeSeed = null;
+      this.activeRealSlice = null;
+      this.demoRealSlice = null;
       this.activeScenario = null;
       const classicSeed = Math.floor(Math.random() * 0xffffffff);
       this.newsQueue = generateClassicNewsEvents(createRng(classicSeed));
@@ -217,6 +298,8 @@ export class HoldAllInGame {
     this.prepareScenarioForMode(newMode);
     this.market.reset(true, {
       scenario: this.activeScenario,
+      realSlice: this.activeRealSlice,
+      demoRealSlice: this.demoRealSlice,
       seed: this.activeSeed,
       newsEvents: this.newsQueue,
     });
@@ -237,6 +320,25 @@ export class HoldAllInGame {
       scenario: this.activeScenario,
       seed: sc.baseSeed,
       newsEvents: this.newsQueue,
+    });
+    this.chart.resetAxis();
+    this.emitHud();
+    return true;
+  }
+
+  /** Used by verification / replay tools to load a specific real K-line slice cleanly */
+  public selectRealSliceForTesting(sliceId: string): boolean {
+    const sl = getRealSliceById(sliceId);
+    if (!sl) return false;
+    this.resetRoundCounters();
+    this.mode = 'playing';
+    this.ui.onClearAllOverlays?.();
+    this.ui.onClearStickyCallouts();
+    this.prepareScenarioForMode('real', sliceId);
+    this.market.reset(false, {
+      realSlice: this.activeRealSlice,
+      seed: null,
+      newsEvents: [],
     });
     this.chart.resetAxis();
     this.emitHud();
@@ -279,6 +381,10 @@ export class HoldAllInGame {
 
   public getActiveScenario(): HistoricalScenario | null {
     return this.activeScenario;
+  }
+
+  public getActiveRealSlice(): RealMarketSlice | null {
+    return this.activeRealSlice;
   }
 
   public getActiveNews(): ActiveNewsState | null {
@@ -364,7 +470,17 @@ export class HoldAllInGame {
     this.ui.onClearAllOverlays?.();
     this.ui.onClearStickyCallouts();
 
-    if (fromDemoSeamless) {
+    if (this.playMode === 'real' || this.playMode === 'daily-real') {
+      if (!fromDemoSeamless || !this.activeRealSlice) {
+        this.prepareScenarioForMode(this.playMode);
+      }
+      this.market.reset(false, {
+        realSlice: this.activeRealSlice,
+        seed: this.activeSeed,
+        newsEvents: [],
+      });
+      this.chart.resetAxis();
+    } else if (fromDemoSeamless) {
       this.market.transitionDemoToLive({
         scenario: this.activeScenario,
         seed: this.activeSeed,
@@ -788,6 +904,14 @@ export class HoldAllInGame {
           }
         }
 
+        if (step.realGapOpened) {
+          const liquidatedOnRealGap = this.handleRealGapOpened(step.realGapOpened);
+          if (liquidatedOnRealGap) {
+            this.renderChart(dt, nowMs);
+            return;
+          }
+        }
+
         // Pause timers cleanly during the 0.5s overnight auction veil
         if (this.market.overnightPauseRemaining > 0) {
           this.emitHud();
@@ -890,6 +1014,72 @@ export class HoldAllInGame {
         size: 'lg',
       });
       this.sound.playOvernightGap(true, false);
+    }
+    return false;
+  }
+
+  /**
+   * Handles native real historical open gaps (|open[i]/close[i-1] - 1| >= 2.5%).
+   * Checks leveraged liquidation instantaneously and triggers real-gap floats when |gapPct| >= 3.5%.
+   */
+  private handleRealGapOpened(gap: OvernightGapMarker): boolean {
+    const pctAbsStr = `${(Math.abs(gap.gapPct) * 100).toFixed(1)}%`;
+
+    if (this.position) {
+      const pos = this.position;
+      this.overnightTradesCount += 1;
+      const beforeEquity = pos.liveEquity;
+      const afterEquity = this.computePositionEquity(pos, gap.openPrice);
+
+      if (this.isPositionLiquidated(pos, gap.openPrice, afterEquity)) {
+        this.overnightWorstGapPct = Math.min(this.overnightWorstGapPct, gap.gapPct);
+        this.overnightNetPnl -= beforeEquity;
+        this.overnightLiquidated = true;
+        this.triggerLiquidation(gap.openPrice, 'overnight');
+        return true;
+      }
+
+      pos.liveEquity = afterEquity;
+      this.currentEquity = afterEquity;
+      const gapPnl = afterEquity - beforeEquity;
+      this.overnightNetPnl += gapPnl;
+
+      if (Math.abs(gap.gapPct) >= 0.035) {
+        if (gap.gapPct >= 0) {
+          this.overnightBestGapPct = Math.max(this.overnightBestGapPct, gap.gapPct);
+          this.chart.pushInlineFloat(`真实跳空 +${pctAbsStr}`, 'gold', gap.openPrice);
+          this.ui.onCallout({
+            eyebrow: `真实跳空 +${pctAbsStr}`,
+            value: `+${formatYuanInt(gapPnl)}`,
+            variant: 'gold',
+            size: 'lg',
+          });
+          this.sound.playOvernightGap(true, true);
+          this.ui.onAtmosphere('escape', 0.65);
+          vibrate([12, 18, 16]);
+        } else {
+          this.overnightWorstGapPct = Math.min(this.overnightWorstGapPct, gap.gapPct);
+          this.chart.pushInlineFloat(`真实低开 -${pctAbsStr}`, 'green', gap.openPrice);
+          this.ui.onCallout({
+            eyebrow: `真实低开 -${pctAbsStr}`,
+            value: `-${formatYuanInt(Math.abs(gapPnl))}`,
+            variant: 'green',
+            size: 'lg',
+          });
+          this.sound.playOvernightGap(false, true);
+          this.ui.onAtmosphere('crash', 0.72);
+          vibrate([22, 16, 24]);
+        }
+      }
+      return false;
+    }
+
+    if (Math.abs(gap.gapPct) >= 0.055) {
+      this.chart.pushInlineFloat(
+        gap.gapPct >= 0 ? `真实跳空 +${pctAbsStr}` : `真实低开 -${pctAbsStr}`,
+        gap.gapPct >= 0 ? 'red' : 'green',
+        gap.openPrice,
+      );
     }
     return false;
   }
@@ -1347,6 +1537,8 @@ export class HoldAllInGame {
     const persistMeta = HoldAllInGame.saveHistory(summary);
     summary.unlockedCount = persistMeta.unlockedCount;
     summary.totalScenarios = HISTORICAL_SCENARIOS.length;
+    summary.realUnlockedCount = persistMeta.realUnlockedCount;
+    summary.totalRealSlices = REAL_MARKET_SLICES.length;
     summary.isNewUnlock = persistMeta.isNewUnlock;
 
     this.lastSummary = summary;
@@ -1400,6 +1592,15 @@ export class HoldAllInGame {
     const totalSlippageCost = Math.round(this.totalSlippageCost);
     const totalRealityDrag = totalFrictionCost + totalSlippageCost;
 
+    // Exact Buy & Hold benchmark (120-day open->close for real tape; start->end price for scripted/classic)
+    const buyHoldReturnPct = this.activeRealSlice
+      ? this.activeRealSlice.buyHoldReturnPct
+      : this.market.getStockPct();
+    const buyHoldFinalEquity = Math.max(0, Math.round(INITIAL_EQUITY * (1 + buyHoldReturnPct)));
+    const buyHoldPnl = buyHoldFinalEquity - INITIAL_EQUITY;
+    const alphaPct = totalReturnPct - buyHoldReturnPct;
+    const beatBuyHold = totalReturnPct > buyHoldReturnPct + 0.0001;
+
     const { title, quote } = this.gradePersona({
       busted,
       liquidated,
@@ -1429,6 +1630,21 @@ export class HoldAllInGame {
       scenarioTitle: this.activeScenario?.title,
       scenarioComment: this.activeScenario?.sharpComment,
       eraHint: this.activeScenario?.eraHint,
+      realSliceId: this.activeRealSlice?.id,
+      realSymbol: this.activeRealSlice?.symbol,
+      realName: this.activeRealSlice?.name,
+      realMarket: this.activeRealSlice?.market,
+      realStartDate: this.activeRealSlice?.startDate,
+      realEndDate: this.activeRealSlice?.endDate,
+      realRegime: this.activeRealSlice?.regime,
+      realRegimeLabel: this.activeRealSlice?.regimeLabel,
+      realMaxDrawdownPct: this.activeRealSlice?.maxDrawdownPct,
+      realAmplitudePct: this.activeRealSlice?.amplitudePct,
+      buyHoldReturnPct,
+      buyHoldFinalEquity,
+      buyHoldPnl,
+      alphaPct,
+      beatBuyHold,
       finalEquity,
       initialEquity: INITIAL_EQUITY,
       totalReturnPct,
@@ -1608,15 +1824,15 @@ export class HoldAllInGame {
   }
 
   private getClueLabel(): string {
-    if (this.playMode === 'daily') {
+    if (this.playMode === 'real') {
+      return '真实盲测 · 120日实盘';
+    }
+    if (this.playMode === 'daily-real') {
       const dateStr = this.dailyDateKey ?? getTodayDateKey();
-      const shortEra = this.activeScenario
-        ? this.activeScenario.eraHint.replace(/^神秘标的\s*·\s*/, '')
-        : '';
-      return shortEra ? `#${dateStr} · ${shortEra}` : `每日挑战 #${dateStr}`;
+      return `每日真盘 #${dateStr}`;
     }
     if (this.playMode === 'history') {
-      return this.activeScenario?.eraHint ?? '神秘历史盲盒';
+      return this.activeScenario?.eraHint ?? '神秘历史剧本';
     }
     return '经典随机 · 真实盘口';
   }
@@ -1628,7 +1844,7 @@ export class HoldAllInGame {
 
     const today = getTodayDateKey();
     const store = HoldAllInGame.loadHistory();
-    const dailyCompletedToday = Boolean(store.dailyRecords[today]?.completed);
+    const dailyCompletedToday = Boolean(store.dailyRealRecords[today]?.completed);
 
     this.ui.onHudUpdate({
       mode: this.mode,
@@ -1645,7 +1861,7 @@ export class HoldAllInGame {
       dailyCompletedToday,
       activeNews: this.activeNews,
       currentDay: this.market.currentDay,
-      totalDays: MonsterMarket.TOTAL_DAYS,
+      totalDays: this.market.getTotalDays(),
       preCloseWarningSec: this.mode === 'playing' ? this.market.getPreCloseWarningSec() : null,
       overnightPauseRemaining: this.mode === 'playing' ? this.market.overnightPauseRemaining : 0,
       lockRemaining: this.position?.lockRemaining ?? 0,
@@ -1658,17 +1874,20 @@ export class HoldAllInGame {
   }
 
   public static loadHistory(): HistoryStore {
+    const empty: HistoryStore = {
+      bestEquity: INITIAL_EQUITY,
+      totalRounds: 0,
+      records: [],
+      unlockedScenarioIds: [],
+      dailyRecords: {},
+      unlockedRealSliceIds: [],
+      dailyRealRecords: {},
+      realRoundsCount: 0,
+      realBeatBuyHoldCount: 0,
+    };
     try {
       const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
-      if (!raw) {
-        return {
-          bestEquity: INITIAL_EQUITY,
-          totalRounds: 0,
-          records: [],
-          unlockedScenarioIds: [],
-          dailyRecords: {},
-        };
-      }
+      if (!raw) return empty;
       const parsed = JSON.parse(raw) as Partial<HistoryStore>;
       return {
         bestEquity: typeof parsed.bestEquity === 'number' ? parsed.bestEquity : INITIAL_EQUITY,
@@ -1677,19 +1896,27 @@ export class HoldAllInGame {
         unlockedScenarioIds: Array.isArray(parsed.unlockedScenarioIds) ? parsed.unlockedScenarioIds : [],
         dailyRecords:
           parsed.dailyRecords && typeof parsed.dailyRecords === 'object' ? parsed.dailyRecords : {},
+        unlockedRealSliceIds: Array.isArray(parsed.unlockedRealSliceIds)
+          ? parsed.unlockedRealSliceIds
+          : [],
+        dailyRealRecords:
+          parsed.dailyRealRecords && typeof parsed.dailyRealRecords === 'object'
+            ? parsed.dailyRealRecords
+            : {},
+        realRoundsCount: typeof parsed.realRoundsCount === 'number' ? parsed.realRoundsCount : 0,
+        realBeatBuyHoldCount:
+          typeof parsed.realBeatBuyHoldCount === 'number' ? parsed.realBeatBuyHoldCount : 0,
       };
     } catch {
-      return {
-        bestEquity: INITIAL_EQUITY,
-        totalRounds: 0,
-        records: [],
-        unlockedScenarioIds: [],
-        dailyRecords: {},
-      };
+      return empty;
     }
   }
 
-  public static saveHistory(summary: RoundSummary): { unlockedCount: number; isNewUnlock: boolean } {
+  public static saveHistory(summary: RoundSummary): {
+    unlockedCount: number;
+    realUnlockedCount: number;
+    isNewUnlock: boolean;
+  } {
     try {
       const store = HoldAllInGame.loadHistory();
       store.totalRounds += 1;
@@ -1702,10 +1929,21 @@ export class HoldAllInGame {
         store.unlockedScenarioIds.push(summary.scenarioId);
         isNewUnlock = true;
       }
+      if (summary.realSliceId && !store.unlockedRealSliceIds.includes(summary.realSliceId)) {
+        store.unlockedRealSliceIds.push(summary.realSliceId);
+        isNewUnlock = true;
+      }
 
-      if (summary.playMode === 'daily' && summary.dailyDate) {
-        const prev: DailyRecord | undefined = store.dailyRecords[summary.dailyDate];
-        store.dailyRecords[summary.dailyDate] = {
+      if (summary.playMode === 'real' || summary.playMode === 'daily-real') {
+        store.realRoundsCount += 1;
+        if (summary.beatBuyHold) {
+          store.realBeatBuyHoldCount += 1;
+        }
+      }
+
+      if (summary.playMode === 'daily-real' && summary.dailyDate) {
+        const prev: DailyRecord | undefined = store.dailyRealRecords[summary.dailyDate];
+        store.dailyRealRecords[summary.dailyDate] = {
           date: summary.dailyDate,
           completed: true,
           bestEquity: prev ? Math.max(prev.bestEquity, summary.finalEquity) : summary.finalEquity,
@@ -1713,7 +1951,7 @@ export class HoldAllInGame {
             ? Math.max(prev.bestReturnPct, summary.totalReturnPct)
             : summary.totalReturnPct,
           attempts: (prev?.attempts ?? 0) + 1,
-          scenarioId: summary.scenarioId ?? prev?.scenarioId ?? '',
+          scenarioId: summary.realSliceId ?? prev?.scenarioId ?? '',
         };
       }
 
@@ -1722,9 +1960,13 @@ export class HoldAllInGame {
         store.records = store.records.slice(0, 30);
       }
       localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(store));
-      return { unlockedCount: store.unlockedScenarioIds.length, isNewUnlock };
+      return {
+        unlockedCount: store.unlockedScenarioIds.length,
+        realUnlockedCount: store.unlockedRealSliceIds.length,
+        isNewUnlock,
+      };
     } catch {
-      return { unlockedCount: 0, isNewUnlock: false };
+      return { unlockedCount: 0, realUnlockedCount: 0, isNewUnlock: false };
     }
   }
 
