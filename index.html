@@ -11,8 +11,8 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <title>满仓拿住！</title>
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
-    <script type="module" crossorigin src="./assets/index-C6KI9LiC.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-CmNfB5wy.css">
+    <script type="module" crossorigin src="./assets/index-DUGmrbgV.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-C1SFn1BO.css">
   </head>
   <body>
     <div id="app" class="app-shell">
@@ -21,7 +21,7 @@
         <div class="leverage-vignette" id="leverageVignette" aria-hidden="true"></div>
         <div class="liq-flash" id="liqFlash" aria-hidden="true"></div>
 
-        <!-- Compact 3-Mode Capsule Switcher -->
+        <!-- Compact 4-Mode Capsule Switcher -->
         <nav class="mode-bar" aria-label="游戏模式">
           <div class="mode-segmented" id="modeSegmented" role="tablist">
             <button
@@ -29,19 +29,28 @@
               type="button"
               role="tab"
               aria-selected="true"
-              data-mode="history"
+              data-mode="real"
             >
-              盲盒历史
+              真实K线
             </button>
             <button
               class="mode-pill"
               type="button"
               role="tab"
               aria-selected="false"
-              data-mode="daily"
+              data-mode="daily-real"
             >
-              每日挑战
+              每日真盘
               <span class="daily-done-dot" id="dailyDoneDot" hidden aria-label="今日已完成"></span>
+            </button>
+            <button
+              class="mode-pill"
+              type="button"
+              role="tab"
+              aria-selected="false"
+              data-mode="history"
+            >
+              历史剧本
             </button>
             <button
               class="mode-pill"
@@ -60,7 +69,7 @@
           <div class="asset-block">
             <div class="asset-label-row">
               <span class="asset-label">总资产</span>
-              <span class="clue-chip" id="clueChip">神秘标的 · 2021 年冬</span>
+              <span class="clue-chip" id="clueChip">真实盲测 · 120日实盘</span>
             </div>
             <div class="asset-value tabular-nums" id="assetValue">¥100,000</div>
             <div class="status-row">
@@ -214,14 +223,16 @@
         <!-- End-of-Round Summary Modal -->
         <div class="modal-backdrop" id="resultModal" hidden>
           <div class="modal-card result-card" role="dialog" aria-modal="true" aria-labelledby="resultTitle">
-            <!-- Historical Scenario Reveal Box (blind-box & daily challenge) -->
+            <!-- Real Stock / Historical Scenario Reveal Box -->
             <div class="reveal-box" id="revealBox" hidden>
               <div class="reveal-meta-row">
-                <span class="reveal-kicker" id="revealKicker">✦ 历史名场面揭晓</span>
-                <span class="reveal-progress" id="revealProgress">已解锁 1/14</span>
+                <span class="reveal-kicker" id="revealKicker">✦ 真实历史实盘揭晓</span>
+                <span class="reveal-progress" id="revealProgress">真盘图鉴 1/42</span>
               </div>
-              <div class="reveal-title" id="revealTitle">2021 GameStop（GME）世纪逼空</div>
-              <div class="reveal-comment" id="revealComment">“在拔网线前松手的，才是传奇。”</div>
+              <div class="reveal-title" id="revealTitle">宁德时代 (300750.SZ)</div>
+              <div class="reveal-subdate tabular-nums" id="revealSubDate" hidden>2019-11-18 ~ 2020-05-18 · 真实日K</div>
+              <div class="reveal-tags" id="revealTags" hidden></div>
+              <div class="reveal-comment" id="revealComment"></div>
             </div>
 
             <div class="result-top">
@@ -237,6 +248,28 @@
               <div class="result-hero-label">最终总资产</div>
               <div class="result-hero-equity tabular-nums" id="resultEquity">¥167,992</div>
               <div class="result-hero-return tabular-nums" id="resultReturn">+68.0% (+¥67,992)</div>
+            </div>
+
+            <!-- Core PK: You vs Buy & Hold (开局躺平死拿) -->
+            <div class="pk-box" id="buyHoldPkBox">
+              <div class="pk-header">你的收益 vs 开局躺平死拿（Buy &amp; Hold）</div>
+              <div class="pk-grid">
+                <div class="pk-col">
+                  <span class="pk-col-label">你的最终收益</span>
+                  <span class="pk-col-val tabular-nums" id="pkYourReturn">+0.0%</span>
+                  <span class="pk-col-sub tabular-nums" id="pkYourSub">交易 0 笔 · 摩擦 ¥0</span>
+                </div>
+                <div class="pk-vs-divider" aria-hidden="true">VS</div>
+                <div class="pk-col">
+                  <span class="pk-col-label">开局躺平死拿</span>
+                  <span class="pk-col-val tabular-nums" id="pkBhReturn">+0.0%</span>
+                  <span class="pk-col-sub tabular-nums" id="pkBhSub">0 笔操作 · 躺着赚 ¥0</span>
+                </div>
+              </div>
+              <div class="pk-verdict" id="pkVerdict">
+                <span class="pk-alpha-badge tabular-nums" id="pkAlphaBadge">跑赢躺平 +0.0%</span>
+                <p class="pk-alpha-comment" id="pkAlphaComment"></p>
+              </div>
             </div>
 
             <div class="result-grid">
@@ -292,18 +325,26 @@
               </button>
             </div>
 
+            <div class="real-stats-banner" id="realBeatStatsBar">
+              真盘盲测 0 局 · 跑赢躺平死拿 0 局（0%）
+            </div>
+
             <div class="history-tabs" role="tablist">
               <button class="history-tab is-active" id="tabRecords" type="button" role="tab" aria-selected="true">
                 近期战绩
               </button>
+              <button class="history-tab" id="tabRealCompendium" type="button" role="tab" aria-selected="false">
+                真盘图鉴 <span id="realCompendiumTabCount">(0/42)</span>
+              </button>
               <button class="history-tab" id="tabCompendium" type="button" role="tab" aria-selected="false">
-                历史图鉴 <span id="compendiumTabCount">(0/14)</span>
+                历史剧本 <span id="compendiumTabCount">(0/14)</span>
               </button>
             </div>
 
             <div class="daily-status-bar" id="dailyStatusBar" hidden></div>
 
             <div class="history-list" id="historyList"></div>
+            <div class="compendium-list" id="realCompendiumList" hidden></div>
             <div class="compendium-list" id="compendiumList" hidden></div>
 
             <div class="history-footer">
