@@ -37,7 +37,7 @@ await esbuild.build({
   format: 'iife',
   platform: 'neutral',
   mainFields: ['module', 'main'],
-  target: ['es2020'],
+  target: ['es2017'],
   minify: true,
   treeShaking: true,
   charset: 'utf8',
@@ -170,6 +170,17 @@ for (const p of forbiddenPatterns) {
   }
 }
 
+// 5. ES2017 Syntax Audit (WeChat DevTools uploader parses ES2017 when es6:false)
+// Strip string literals and comments so literal UI text like "???" doesn't false-positive.
+const codeWithoutStrings = code
+  .replace(/\/\/[^\n]*/g, '')
+  .replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g, '""');
+
+const es2017Violations = [];
+if (/\?\.(?!\d)/.test(codeWithoutStrings)) es2017Violations.push('optional-chaining (?.)');
+if (/\?\?/.test(codeWithoutStrings)) es2017Violations.push('nullish-coalescing (??)');
+if (/\bcatch\s*\{/.test(codeWithoutStrings)) es2017Violations.push('optional-catch (catch{)');
+
 console.log(`[build:minigame] dist-minigame/game.js: ${kb} KB (${bytes} bytes)`);
 if (bytes > 500 * 1024) {
   console.error(`[build:minigame] ERROR: bundle exceeds 500 KB budget (${kb} KB)`);
@@ -179,4 +190,8 @@ if (violations.length > 0) {
   console.error(`[build:minigame] ERROR: forbidden DOM/browser globals detected: ${violations.join(', ')}`);
   process.exit(1);
 }
-console.log('[build:minigame] Static DOM audit PASSED (0 forbidden browser/DOM globals, < 500 KB).');
+if (es2017Violations.length > 0) {
+  console.error(`[build:minigame] ERROR: post-ES2017 syntax detected: ${es2017Violations.join(', ')}`);
+  process.exit(1);
+}
+console.log('[build:minigame] Static DOM & ES2017 syntax audit PASSED (0 forbidden globals, 0 post-ES2017 syntax, < 500 KB).');
