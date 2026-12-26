@@ -6,73 +6,39 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#07090b" />
+    <meta name="theme-color" content="#080A0C" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <title>满仓拿住！</title>
+    <title>满仓拿住</title>
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
   </head>
   <body>
     <div id="app" class="app-shell">
       <div id="viewport" class="game-viewport">
-        <div class="ambient-glow" id="ambientGlow" aria-hidden="true"></div>
-        <div class="leverage-vignette" id="leverageVignette" aria-hidden="true"></div>
         <div class="liq-flash" id="liqFlash" aria-hidden="true"></div>
 
-        <!-- Compact 4-Mode Capsule Switcher -->
-        <nav class="mode-bar" aria-label="游戏模式">
-          <div class="mode-segmented" id="modeSegmented" role="tablist">
-            <button
-              class="mode-pill is-active"
-              type="button"
-              role="tab"
-              aria-selected="true"
-              data-mode="real"
-            >
-              真实K线
-            </button>
-            <button
-              class="mode-pill"
-              type="button"
-              role="tab"
-              aria-selected="false"
-              data-mode="daily-real"
-            >
-              每日真盘
-              <span class="daily-done-dot" id="dailyDoneDot" hidden aria-label="今日已完成"></span>
-            </button>
-            <button
-              class="mode-pill"
-              type="button"
-              role="tab"
-              aria-selected="false"
-              data-mode="history"
-            >
-              历史剧本
-            </button>
-            <button
-              class="mode-pill"
-              type="button"
-              role="tab"
-              aria-selected="false"
-              data-mode="classic"
-            >
-              经典随机
-            </button>
-          </div>
-        </nav>
-
-        <!-- Top HUD -->
+        <!-- Minimal Matte Financial Header -->
         <header class="top-hud">
           <div class="asset-block">
             <div class="asset-label-row">
               <span class="asset-label">总资产</span>
-              <span class="clue-chip" id="clueChip">真实盲测 · 120日实盘</span>
+              <button
+                class="mode-trigger"
+                id="btnModeTrigger"
+                type="button"
+                aria-haspopup="dialog"
+                aria-expanded="false"
+              >
+                <span id="modeTriggerLabel">真实K线</span>
+                <span class="daily-done-dot" id="dailyDoneDot" hidden aria-label="今日已完成"></span>
+                <svg class="mode-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="3 4.5 6 7.5 9 4.5" />
+                </svg>
+              </button>
             </div>
             <div class="asset-value tabular-nums" id="assetValue">¥100,000</div>
             <div class="status-row">
-              <span class="day-badge" id="dayBadge" hidden>Day 1/4</span>
-              <span class="status-text" id="statusText">演示 · 按住下方按钮开一局</span>
+              <span class="status-text tabular-nums" id="statusText">按住下方按钮开一局</span>
             </div>
             <div class="progress-track" id="progressTrack" aria-hidden="true">
               <div class="progress-fill" id="progressFill"></div>
@@ -84,24 +50,12 @@
               class="icon-btn"
               id="btnHistory"
               type="button"
-              aria-label="历史战绩与图鉴"
-              title="历史战绩与图鉴"
+              aria-label="战绩与性格诊断"
+              title="战绩与性格诊断"
             >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="9" />
-                <polyline points="12 7 12 12 15.5 14" />
-              </svg>
-            </button>
-            <button
-              class="icon-btn"
-              id="btnRestart"
-              type="button"
-              aria-label="重开一局"
-              title="重开一局"
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-                <polyline points="21 3 21 9 15 9" />
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="8.5" />
+                <polyline points="12 7.5 12 12 15 13.8" />
               </svg>
             </button>
             <button
@@ -111,49 +65,41 @@
               aria-label="音效开关"
               title="音效开关"
             >
-              <svg id="iconSoundOn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
-                <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+              <svg id="iconSoundOn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="11 5.5 6.5 9 3 9 3 15 6.5 15 11 18.5 11 5.5" />
+                <path d="M15.2 8.8a4.5 4.5 0 0 1 0 6.4" />
+                <path d="M18.4 5.8a8.8 8.8 0 0 1 0 12.4" />
               </svg>
-              <svg id="iconSoundOff" hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
-                <line x1="23" y1="9" x2="17" y2="15" />
-                <line x1="17" y1="9" x2="23" y2="15" />
+              <svg id="iconSoundOff" hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="11 5.5 6.5 9 3 9 3 15 6.5 15 11 18.5 11 5.5" />
+                <line x1="21" y1="9.5" x2="16" y2="14.5" />
+                <line x1="16" y1="9.5" x2="21" y2="14.5" />
               </svg>
             </button>
             <button
               class="icon-btn"
-              id="btnFullscreen"
+              id="btnRestart"
               type="button"
-              aria-label="全屏切换"
-              title="全屏切换"
+              aria-label="重开一局"
+              title="重开一局"
             >
-              <svg id="iconFsEnter" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="15 3 21 3 21 9" />
-                <polyline points="9 21 3 21 3 15" />
-                <polyline points="21 15 21 21 15 21" />
-                <polyline points="3 9 3 3 9 3" />
-              </svg>
-              <svg id="iconFsExit" hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                <polyline points="4 14 10 14 10 20" />
-                <polyline points="20 10 14 10 14 4" />
-                <polyline points="14 20 14 14 20 14" />
-                <polyline points="10 4 10 10 4 10" />
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M20 12a8 8 0 1 1-2.34-5.66" />
+                <polyline points="20 4 20 9 15 9" />
               </svg>
             </button>
           </div>
         </header>
 
-        <!-- Golden Top Badge Banner (e.g. 卖在最高点 / 精准抄底 / 利好出尽) -->
+        <!-- Minimal Matte Top Badge (e.g. 卖在最高点 / 精准抄底) -->
         <div class="top-banner-layer" id="topBannerLayer" aria-live="polite"></div>
 
-        <!-- Real-time 60fps K-Line Canvas Stage -->
+        <!-- 60fps K-Line Canvas Stage (70%+ of viewport) -->
         <main class="chart-stage" id="chartStage">
-          <!-- Breaking Financial News Ticker (slides in smoothly with 1.5s countdown bar) -->
+          <!-- Minimal Financial News Strip (history / classic modes) -->
           <div class="news-banner" id="newsBanner" aria-live="polite" hidden>
             <div class="news-banner-top">
-              <span class="news-tag" id="newsTag">⚡ 盘中急电</span>
+              <span class="news-tag" id="newsTag">盘中急电</span>
               <span class="news-timer tabular-nums" id="newsTimer">1.5s</span>
             </div>
             <div class="news-headline" id="newsHeadline"></div>
@@ -162,49 +108,46 @@
             </div>
           </div>
 
-          <!-- Pre-Close Overnight Warning (2.5s before day close) -->
+          <!-- Pre-Close Overnight Warning -->
           <div class="pre-close-banner" id="preCloseBanner" aria-live="polite" hidden>
-            <span class="pre-close-text">🌙 即将收盘 · 持仓将赌隔夜跳空</span>
+            <span class="pre-close-text">即将收盘 · 持仓将经历隔夜跳空</span>
             <span class="pre-close-timer tabular-nums" id="preCloseTimer">2.5s</span>
           </div>
 
-          <!-- Overnight Auction Halt Veil (0.5s dim pause) -->
+          <!-- Overnight Auction Halt Veil -->
           <div class="overnight-veil" id="overnightVeil" aria-live="polite" hidden>
             <div class="overnight-card">
-              <div class="overnight-title">🌙 隔夜休市 · 竞价中...</div>
-              <div class="overnight-sub" id="overnightSub">Day 1 → Day 2</div>
+              <div class="overnight-title">隔夜休市 · 集合竞价</div>
+              <div class="overnight-sub tabular-nums" id="overnightSub">Day 1 → Day 2</div>
             </div>
           </div>
 
           <canvas id="chartCanvas"></canvas>
-          <!-- Center-right dramatic callout stack -->
           <div class="callout-layer" id="calloutLayer" aria-hidden="true"></div>
         </main>
 
-        <!-- Bottom One-Finger Action Area with Upward-Swipe Leverage Rail -->
+        <!-- Bottom Lone Matte Hold Circle & Ultra-Minimal Swipe Leverage Rail -->
         <footer class="control-dock">
           <div class="hold-btn-wrap" id="holdBtnWrap">
-            <!-- Minimal vertical leverage rail (fades in ONLY while holding) -->
+            <!-- Ultra-minimal 1px vertical leverage rail (visible only while swiping up / leveraged) -->
             <div class="leverage-rail" id="leverageRail" aria-hidden="true">
-              <div class="leverage-rail-track">
-                <div class="leverage-rail-fill" id="leverageRailFill"></div>
-              </div>
-              <div class="leverage-node" data-tier="5">5x ⚡</div>
-              <div class="leverage-node" data-tier="3">3x 🔥</div>
-              <div class="leverage-node is-active" data-tier="1">1x</div>
+              <div class="leverage-rail-line"></div>
+              <div class="leverage-node" data-tier="5"><span class="lev-dot"></span>5x</div>
+              <div class="leverage-node" data-tier="3"><span class="lev-dot"></span>3x</div>
+              <div class="leverage-node is-active" data-tier="1"><span class="lev-dot"></span>1x</div>
             </div>
 
-            <div class="btn-ripple ripple-1" id="ripple1" aria-hidden="true"></div>
-            <div class="btn-ripple ripple-2" id="ripple2" aria-hidden="true"></div>
-            <svg class="lock-ring-svg" id="lockRingSvg" viewBox="0 0 112 112" aria-hidden="true">
-              <circle class="lock-ring-track" cx="56" cy="56" r="52" />
-              <circle class="lock-ring-progress" id="lockRingProgress" cx="56" cy="56" r="52" />
+            <!-- Hairline 2px champagne gold 0.9s lock arc -->
+            <svg class="lock-ring-svg" id="lockRingSvg" viewBox="0 0 106 106" aria-hidden="true">
+              <circle class="lock-ring-track" cx="53" cy="53" r="50.5" />
+              <circle class="lock-ring-progress" id="lockRingProgress" cx="53" cy="53" r="50.5" />
             </svg>
+
             <button
               class="hold-btn"
               id="holdBtn"
               type="button"
-              aria-label="按住满仓买入，上滑开 3x 或 5x 杠杆，松手全部卖出"
+              aria-label="按住满仓买入，上滑切换 3x 或 5x 杠杆，松手卖出"
             >
               <span class="hold-btn-core">
                 <span class="hold-btn-main" id="holdBtnMain">按住</span>
@@ -213,141 +156,212 @@
             </button>
           </div>
           <div class="control-hint" id="controlHint">
-            <span id="controlHintText">按住满仓 · 上滑开 3x/5x 杠杆 · 松手卖出</span>
-            <span class="desktop-kbd-hint">Space · W/S</span>
+            <span id="controlHintText">按住买入 · 松手卖出</span>
+            <span class="desktop-kbd-hint" id="desktopKbdHint">Space</span>
           </div>
         </footer>
 
-        <!-- End-of-Round Summary Modal -->
+        <!-- Bottom Sheet: Mode Switcher -->
+        <div class="sheet-backdrop" id="modeSheetBackdrop" hidden>
+          <div class="bottom-sheet" id="modeSheet" role="dialog" aria-modal="true" aria-label="切换模式">
+            <div class="sheet-handle" aria-hidden="true"></div>
+            <div class="sheet-section-label">模式选择</div>
+            <div class="sheet-list" id="modeSheetList">
+              <button class="sheet-item is-active" type="button" data-mode="real">
+                <div class="sheet-item-copy">
+                  <span class="sheet-item-title">真实K线</span>
+                  <span class="sheet-item-desc">120 日真实历史原生日 K 盲测</span>
+                </div>
+                <svg class="sheet-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="3.5 8.5 6.8 11.8 12.8 4.8" />
+                </svg>
+              </button>
+              <button class="sheet-item" type="button" data-mode="daily-real">
+                <div class="sheet-item-copy">
+                  <span class="sheet-item-title">每日真盘 <span class="sheet-item-flag" id="sheetDailyFlag" hidden>今日已完成</span></span>
+                  <span class="sheet-item-desc">全网同盘每日一题 · 对比躺平死拿</span>
+                </div>
+                <svg class="sheet-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="3.5 8.5 6.8 11.8 12.8 4.8" />
+                </svg>
+              </button>
+              <button class="sheet-item" type="button" data-mode="history">
+                <div class="sheet-item-copy">
+                  <span class="sheet-item-title">历史剧本</span>
+                  <span class="sheet-item-desc">14 段金融史名场面与盘中突发快讯</span>
+                </div>
+                <svg class="sheet-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="3.5 8.5 6.8 11.8 12.8 4.8" />
+                </svg>
+              </button>
+              <button class="sheet-item" type="button" data-mode="classic">
+                <div class="sheet-item-copy">
+                  <span class="sheet-item-title">经典随机</span>
+                  <span class="sheet-item-desc">随机妖股盘口 · 隔夜跳空与插针洗盘</span>
+                </div>
+                <svg class="sheet-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <polyline points="3.5 8.5 6.8 11.8 12.8 4.8" />
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Editorial End-of-Round Settlement Modal (Single Matte Layer, Zero Nested Cards) -->
         <div class="modal-backdrop" id="resultModal" hidden>
-          <div class="modal-card result-card" role="dialog" aria-modal="true" aria-labelledby="resultTitle">
-            <!-- Real Stock / Historical Scenario Reveal Box -->
-            <div class="reveal-box" id="revealBox" hidden>
-              <div class="reveal-meta-row">
-                <span class="reveal-kicker" id="revealKicker">✦ 真实历史实盘揭晓</span>
-                <span class="reveal-progress" id="revealProgress">真盘图鉴 1/42</span>
-              </div>
-              <div class="reveal-title" id="revealTitle">宁德时代 (300750.SZ)</div>
-              <div class="reveal-subdate tabular-nums" id="revealSubDate" hidden>2019-11-18 ~ 2020-05-18 · 真实日K</div>
-              <div class="reveal-tags" id="revealTags" hidden></div>
-              <div class="reveal-comment" id="revealComment"></div>
+          <div class="modal-card result-card" role="dialog" aria-modal="true" aria-labelledby="resultSubject">
+            <div class="result-meta-row">
+              <span class="result-meta-left tabular-nums" id="resultMetaLeft">2019.11.18 – 2020.05.18 · A股</span>
+              <span class="result-meta-right tabular-nums" id="resultMetaRight">真盘 1/42</span>
             </div>
 
-            <div class="result-top">
-              <div class="result-tag-row">
-                <span class="result-tag" id="resultTag">本局结算</span>
-                <span class="result-beat-pill" id="resultBeatPill">跑赢 88% 散户</span>
-              </div>
-              <div class="result-persona" id="resultTitle">逃顶之神</div>
-              <p class="result-quote" id="resultQuote">每一波高潮都在最高点抽身，庄家看了都要递烟。</p>
+            <div class="result-subject-row">
+              <h2 class="result-subject" id="resultSubject">宁德时代</h2>
+              <span class="result-symbol tabular-nums" id="resultSymbol">300750.SZ</span>
             </div>
+            <p class="result-subject-note" id="resultSubjectNote" hidden></p>
 
             <div class="result-hero">
-              <div class="result-hero-label">最终总资产</div>
-              <div class="result-hero-equity tabular-nums" id="resultEquity">¥167,992</div>
-              <div class="result-hero-return tabular-nums" id="resultReturn">+68.0% (+¥67,992)</div>
+              <div class="result-hero-return tabular-nums" id="resultReturn">+55.9%</div>
+              <div class="result-hero-sub tabular-nums" id="resultHeroSub">总资产 ¥155,863 · 铁血波段猎手</div>
+              <p class="result-quote" id="resultQuote"></p>
             </div>
 
-            <!-- Core PK: You vs Buy & Hold (开局躺平死拿) -->
-            <div class="pk-box" id="buyHoldPkBox">
-              <div class="pk-header">你的收益 vs 开局躺平死拿（Buy &amp; Hold）</div>
-              <div class="pk-grid">
-                <div class="pk-col">
-                  <span class="pk-col-label">你的最终收益</span>
-                  <span class="pk-col-val tabular-nums" id="pkYourReturn">+0.0%</span>
-                  <span class="pk-col-sub tabular-nums" id="pkYourSub">交易 0 笔 · 摩擦 ¥0</span>
-                </div>
-                <div class="pk-vs-divider" aria-hidden="true">VS</div>
-                <div class="pk-col">
-                  <span class="pk-col-label">开局躺平死拿</span>
-                  <span class="pk-col-val tabular-nums" id="pkBhReturn">+0.0%</span>
-                  <span class="pk-col-sub tabular-nums" id="pkBhSub">0 笔操作 · 躺着赚 ¥0</span>
-                </div>
+            <div class="hairline"></div>
+
+            <!-- Borderless Comparison: Your Trade vs Buy & Hold -->
+            <div class="compare-grid">
+              <div class="compare-col">
+                <span class="compare-label">你的操作</span>
+                <span class="compare-val tabular-nums" id="pkYourReturn">+0.0%</span>
               </div>
-              <div class="pk-verdict" id="pkVerdict">
-                <span class="pk-alpha-badge tabular-nums" id="pkAlphaBadge">跑赢躺平 +0.0%</span>
-                <p class="pk-alpha-comment" id="pkAlphaComment"></p>
+              <div class="compare-divider" aria-hidden="true"></div>
+              <div class="compare-col">
+                <span class="compare-label">开局躺平</span>
+                <span class="compare-val tabular-nums" id="pkBhReturn">+0.0%</span>
               </div>
             </div>
+            <div class="compare-verdict" id="pkVerdictLine">跑赢躺平 +0.0%</div>
 
-            <div class="result-grid">
-              <div class="stat-cell">
-                <span class="stat-label">交易 / 胜率</span>
-                <span class="stat-val tabular-nums" id="statTrades">0 笔</span>
+            <div class="hairline"></div>
+
+            <!-- Compact Borderless 2x2 Metrics -->
+            <div class="metrics-grid">
+              <div class="metric-item">
+                <span class="metric-label">交易 / 胜率</span>
+                <span class="metric-val tabular-nums" id="statTrades">0 笔</span>
               </div>
-              <div class="stat-cell">
-                <span class="stat-label">单笔最高</span>
-                <span class="stat-val tabular-nums" id="statBestTrade">--</span>
+              <div class="metric-item">
+                <span class="metric-label">单笔最高</span>
+                <span class="metric-val tabular-nums" id="statBestTrade">--</span>
               </div>
-              <div class="stat-cell">
-                <span class="stat-label">完美躲过</span>
-                <span class="stat-val tabular-nums" id="statMaxDodged">--</span>
+              <div class="metric-item">
+                <span class="metric-label">完美躲过</span>
+                <span class="metric-val tabular-nums" id="statMaxDodged">--</span>
               </div>
-              <div class="stat-cell">
-                <span class="stat-label">最高杠杆</span>
-                <span class="stat-val tabular-nums" id="statMaxLeverage">1x</span>
-              </div>
-              <div class="stat-cell stat-cell-wide">
-                <div class="stat-wide-head">
-                  <span class="stat-label">摩擦与滑点损耗</span>
-                  <span class="stat-val tabular-nums" id="statRealityDrag">¥0</span>
-                </div>
-                <span class="stat-sub tabular-nums" id="statRealityBreakdown">手续费 ¥0 · 滑点 ¥0</span>
+              <div class="metric-item">
+                <span class="metric-label">摩擦损耗</span>
+                <span class="metric-val tabular-nums" id="statRealityDrag">¥0</span>
               </div>
             </div>
 
             <div class="result-actions">
               <button class="primary-btn" id="btnPlayAgain" type="button">再来一局</button>
-              <div class="share-action-row">
-                <button class="secondary-btn" id="btnSavePoster" type="button">保存战绩图</button>
-                <button class="secondary-btn" id="btnCopyShare" type="button">复制战绩</button>
+              <div class="text-action-row">
+                <button class="text-action-btn" id="btnSavePoster" type="button">保存海报</button>
+                <span class="text-action-sep" aria-hidden="true">·</span>
+                <button class="text-action-btn" id="btnCopyShare" type="button">复制战绩</button>
+                <span class="text-action-sep" aria-hidden="true">·</span>
+                <button class="text-action-btn" id="btnResultDiagnosis" type="button">性格诊断</button>
               </div>
-              <button class="ghost-btn" id="btnResultHistory" type="button">查看历史战绩与图鉴</button>
             </div>
           </div>
         </div>
 
-        <!-- History & Compendium Modal -->
+        <!-- Editorial History, Compendium & Personality Diagnosis Modal -->
         <div class="modal-backdrop" id="historyModal" hidden>
           <div class="modal-card history-card" role="dialog" aria-modal="true" aria-labelledby="historyTitle">
             <div class="modal-header">
-              <div>
-                <h2 class="modal-title" id="historyTitle">战绩与图鉴</h2>
-                <p class="modal-subtitle" id="historySummary">最高资产 ¥100,000 · 共 0 局</p>
-              </div>
+              <h2 class="modal-title" id="historyTitle">交易档案</h2>
               <button class="icon-btn small" id="btnCloseHistory" type="button" aria-label="关闭">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
                   <line x1="18" y1="6" x2="6" y2="18" />
                   <line x1="6" y1="6" x2="18" y2="18" />
                 </svg>
               </button>
             </div>
 
-            <div class="real-stats-banner" id="realBeatStatsBar">
-              真盘盲测 0 局 · 跑赢躺平死拿 0 局（0%）
-            </div>
-
-            <div class="history-tabs" role="tablist">
-              <button class="history-tab is-active" id="tabRecords" type="button" role="tab" aria-selected="true">
-                近期战绩
+            <div class="underline-tabs" role="tablist">
+              <button class="underline-tab is-active" id="tabRecords" type="button" role="tab" aria-selected="true">
+                战绩
               </button>
-              <button class="history-tab" id="tabRealCompendium" type="button" role="tab" aria-selected="false">
-                真盘图鉴 <span id="realCompendiumTabCount">(0/42)</span>
+              <button class="underline-tab" id="tabCompendium" type="button" role="tab" aria-selected="false">
+                图鉴
               </button>
-              <button class="history-tab" id="tabCompendium" type="button" role="tab" aria-selected="false">
-                历史剧本 <span id="compendiumTabCount">(0/14)</span>
+              <button class="underline-tab" id="tabDiagnosis" type="button" role="tab" aria-selected="false">
+                性格诊断
               </button>
             </div>
 
-            <div class="daily-status-bar" id="dailyStatusBar" hidden></div>
+            <!-- Tab 1: Records -->
+            <div class="tab-panel" id="panelRecords">
+              <div class="kpi-strip">
+                <div class="kpi-col">
+                  <span class="kpi-label">历史最高</span>
+                  <span class="kpi-val tabular-nums" id="kpiBestEquity">¥100,000</span>
+                </div>
+                <div class="kpi-col">
+                  <span class="kpi-label">累计局数</span>
+                  <span class="kpi-val tabular-nums" id="kpiTotalRounds">0</span>
+                </div>
+                <div class="kpi-col">
+                  <span class="kpi-label">跑赢躺平</span>
+                  <span class="kpi-val tabular-nums" id="kpiBeatRate">0%</span>
+                </div>
+              </div>
+              <div class="daily-status-line tabular-nums" id="dailyStatusBar" hidden></div>
+              <div class="hairline"></div>
+              <div class="flat-list" id="historyList"></div>
+              <div class="panel-footer">
+                <button class="text-action-btn muted" id="btnClearHistory" type="button">清空记录</button>
+              </div>
+            </div>
 
-            <div class="history-list" id="historyList"></div>
-            <div class="compendium-list" id="realCompendiumList" hidden></div>
-            <div class="compendium-list" id="compendiumList" hidden></div>
+            <!-- Tab 2: Compendium (Real 42 + History 14) -->
+            <div class="tab-panel" id="panelCompendium" hidden>
+              <div class="sub-switch-row">
+                <button class="sub-switch-btn is-active" id="subCompReal" type="button">
+                  真实K线 <span class="tabular-nums" id="realCompendiumTabCount">0/42</span>
+                </button>
+                <span class="text-action-sep" aria-hidden="true">·</span>
+                <button class="sub-switch-btn" id="subCompHistory" type="button">
+                  历史剧本 <span class="tabular-nums" id="compendiumTabCount">0/14</span>
+                </button>
+              </div>
+              <div class="hairline"></div>
+              <div class="flat-list" id="realCompendiumList"></div>
+              <div class="flat-list" id="compendiumList" hidden></div>
+            </div>
 
-            <div class="history-footer">
-              <button class="ghost-btn danger-text" id="btnClearHistory" type="button">清空记录</button>
-              <button class="ghost-btn" id="btnCloseHistoryBottom" type="button">返回盘面</button>
+            <!-- Tab 3: Trading Personality Diagnosis -->
+            <div class="tab-panel" id="panelDiagnosis" hidden>
+              <div class="diag-scroll">
+                <div class="diag-meta tabular-nums" id="diagMeta">基于 0 局真实日 K</div>
+                <div class="diag-title" id="diagTitle">待测新晋交易员</div>
+                <p class="diag-disposition" id="diagDisposition"></p>
+
+                <div class="hairline"></div>
+
+                <div class="diag-bars" id="diagBars"></div>
+
+                <div class="hairline"></div>
+
+                <div class="diag-metrics-row tabular-nums" id="diagMetricsRow"></div>
+                <div class="diag-advice" id="diagAdvice"></div>
+              </div>
+              <div class="diag-footer">
+                <button class="primary-btn" id="btnSaveDiagPoster" type="button">保存诊断海报</button>
+              </div>
             </div>
           </div>
         </div>

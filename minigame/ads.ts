@@ -13,13 +13,13 @@ import { platform } from '../src/platform';
 import { getWx, type WxRewardedVideoAd } from './wx-types';
 
 export const AD_CONFIG = {
-  /** ⏳ 爆仓后时光倒流 5 秒复活 */
+  /** 爆仓后时光倒流 5 秒复活 */
   rewindAdUnitId: '',
-  /** 🔄 每日真盘完成后再战一次 */
+  /** 每日真盘完成后再战一次 */
   dailyRetryAdUnitId: '',
-  /** 🎁 开局可选小增益（免佣券 / 强平护盾） */
+  /** 开局可选小增益（免佣券 / 强平护盾） */
   buffAdUnitId: '',
-  /** 🔬 1~4 局时提前解锁深度交易性格诊断 */
+  /** 1~4 局时提前解锁深度交易性格诊断 */
   diagnosisAdUnitId: '',
 };
 

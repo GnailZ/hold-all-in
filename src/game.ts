@@ -783,7 +783,7 @@ export class HoldAllInGame {
       duration = 0.85 + r * 0.5; // 0.85s ~ 1.35s
       this.limitDownTrapCount += 1;
       this.sound.playLimitDownQueue();
-      this.ui.onTopBanner('⚠ 跌停封死 · 排队卖出中...', 'red');
+      this.ui.onTopBanner('跌停封死 · 排队卖出中', 'red');
       this.ui.onAtmosphere('crash', 0.72);
       vibrate([20, 25, 20]);
     } else if (drop15s > 0.035) {
@@ -1177,7 +1177,7 @@ export class HoldAllInGame {
 
     this.ui.onClearAllOverlays?.();
     this.ui.onClearStickyCallouts();
-    this.ui.onTopBanner('⏳ 时光倒流 5 秒！重新操盘', 'gold');
+    this.ui.onTopBanner('时光倒流 5 秒 · 重新操盘', 'gold');
     this.sound.playTopBadge();
     vibrate([16, 20, 24]);
     this.emitHud();
@@ -1583,7 +1583,7 @@ export class HoldAllInGame {
       this.sound.playTopBadge();
       vibrate([24, 24, 32]);
       this.ui.onAtmosphere('escape', 0.9);
-      this.ui.onTopBanner('🛡️ 强平护盾生效！保住 15% 残血自动平仓', 'gold');
+      this.ui.onTopBanner('强平护盾生效 · 保住 15% 残血平仓', 'gold');
       this.ui.onCallout({
         eyebrow: '强平护盾救命',
         value: `保住 ${formatYuanInt(savedEquity)}`,
@@ -1641,7 +1641,7 @@ export class HoldAllInGame {
 
     if (cause === 'overnight') {
       this.overnightLiquidated = true;
-      this.ui.onTopBanner('💥 隔夜跳空穿仓爆仓！', 'red');
+      this.ui.onTopBanner('隔夜跳空穿仓爆仓', 'red');
       this.ui.onCallout({
         eyebrow: '隔夜穿仓 · 归零',
         value: '¥0',
@@ -1650,7 +1650,7 @@ export class HoldAllInGame {
       });
     } else if (cause === 'pinbar') {
       this.pinbarLiquidated = true;
-      this.ui.onTopBanner('💥 插针精准爆破！', 'red');
+      this.ui.onTopBanner('插针精准爆破', 'red');
       this.ui.onCallout({
         eyebrow: '插针强平 · 归零',
         value: '¥0',
@@ -1658,7 +1658,7 @@ export class HoldAllInGame {
         size: 'xl',
       });
     } else {
-      this.ui.onTopBanner('💥 爆仓归零！', 'red');
+      this.ui.onTopBanner('爆仓归零', 'red');
       this.ui.onCallout({
         eyebrow: '强平爆仓 · 归零',
         value: '¥0',

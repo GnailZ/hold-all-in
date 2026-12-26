@@ -85,24 +85,6 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
-function roundRectPath(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number,
-): void {
-  const rad = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + rad, y);
-  ctx.arcTo(x + w, y, x + w, y + h, rad);
-  ctx.arcTo(x + w, y + h, x, y + h, rad);
-  ctx.arcTo(x, y + h, x, y, rad);
-  ctx.arcTo(x, y, x + w, y, rad);
-  ctx.closePath();
-}
-
 function wrapText(
   ctx: CanvasRenderingContext2D,
   text: string,
@@ -241,35 +223,35 @@ export class DiagnosisManager {
         key: 'discipline',
         label: '纪律性',
         score: discipline,
-        color: '#50c896',
+        color: '#ECEFF2',
         note: discipline >= 70 ? '止损果断' : discipline >= 45 ? '偶有扛单' : '亏了就装死',
       },
       {
         key: 'greed',
         label: '贪婪度',
         score: greed,
-        color: '#ff645c',
+        color: '#E05A5A',
         note: greed >= 72 ? '杠杆拉满' : greed >= 45 ? '适度激进' : '极度克制',
       },
       {
         key: 'itchy',
         label: '手痒指数',
         score: itchy,
-        color: '#f5a623',
+        color: '#ECEFF2',
         note: itchy >= 70 ? '券商最爱' : itchy >= 42 ? '短线高频' : '耐心狙击',
       },
       {
         key: 'alpha',
         label: '择时 Alpha',
         score: alpha,
-        color: '#f2c94c',
+        color: '#D8B86A',
         note: alpha >= 70 ? '真·择时大师' : alpha >= 45 ? '小胜大盘' : '不如躺平',
       },
       {
         key: 'composure',
         label: '抗压心率',
         score: composure,
-        color: '#7aa7ff',
+        color: '#ECEFF2',
         note: composure >= 70 ? '泰山崩不变色' : composure >= 45 ? '波动微慌' : '见绿就抖',
       },
     ];
@@ -383,7 +365,8 @@ export class DiagnosisManager {
 }
 
 /**
- * Renders a 9:16 (1080x1920) dark-terminal Personal Trading Personality Diagnosis Poster.
+ * Renders a 9:16 (1080x1920) minimalist matte financial report style Trading Personality Poster.
+ * Zero emojis, zero glowing blobs, zero nested rounded cards.
  */
 export function renderDiagnosisPosterCanvas(report: DiagnosisReport): Canvas2DLike {
   const W = 1080;
@@ -392,246 +375,209 @@ export function renderDiagnosisPosterCanvas(report: DiagnosisReport): Canvas2DLi
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Could not acquire 2D context for diagnosis poster');
 
-  // Background
-  const bg = ctx.createLinearGradient(0, 0, 0, H);
-  bg.addColorStop(0, '#070a0f');
-  bg.addColorStop(0.5, '#0a0e16');
-  bg.addColorStop(1, '#05070a');
-  ctx.fillStyle = bg;
+  const MONO = 'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace';
+  const C = {
+    bg: '#080A0C',
+    rule: 'rgba(255, 255, 255, 0.08)',
+    ruleSoft: 'rgba(255, 255, 255, 0.05)',
+    track: 'rgba(255, 255, 255, 0.08)',
+    white: '#ECEFF2',
+    muted: '#7E8690',
+    weak: '#4B525B',
+    red: '#EE6B6B',
+    green: '#60CFA4',
+    gold: '#D8B86A',
+  };
+
+  const rule = (x: number, yPos: number, w: number, color = C.rule) => {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(x, yPos);
+    ctx.lineTo(x + w, yPos);
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  // Pure matte charcoal background + editorial frame
+  ctx.fillStyle = C.bg;
   ctx.fillRect(0, 0, W, H);
+  ctx.strokeStyle = C.rule;
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(48, 48, W - 96, H - 96);
 
-  const glow1 = ctx.createRadialGradient(W * 0.5, 320, 40, W * 0.5, 320, 560);
-  glow1.addColorStop(0, 'rgba(242, 201, 76, 0.2)');
-  glow1.addColorStop(1, 'rgba(7, 9, 11, 0)');
-  ctx.fillStyle = glow1;
-  ctx.fillRect(0, 0, W, 960);
-
-  const glow2 = ctx.createRadialGradient(W * 0.85, 1300, 30, W * 0.85, 1300, 480);
-  glow2.addColorStop(0, 'rgba(239, 86, 86, 0.14)');
-  glow2.addColorStop(1, 'rgba(7, 9, 11, 0)');
-  ctx.fillStyle = glow2;
-  ctx.fillRect(0, 800, W, 1120);
-
-  // Outer terminal border
-  roundRectPath(ctx, 36, 36, W - 72, H - 72, 36);
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.09)';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
-  const padX = 76;
-  let y = 106;
+  const padX = 96;
+  const contentW = W - padX * 2;
+  let y = 118;
 
   // Header
-  ctx.fillStyle = '#eef2f6';
-  ctx.font = `800 42px ${FONT_STACK}`;
-  ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText('《满仓拿住！》', padX, y);
-
-  const badge = '个人交易性格诊断';
-  ctx.font = `700 24px ${FONT_STACK}`;
-  const bw = ctx.measureText(badge).width + 44;
-  roundRectPath(ctx, W - padX - bw, y - 24, bw, 48, 24);
-  ctx.fillStyle = 'rgba(242, 201, 76, 0.16)';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(242, 201, 76, 0.42)';
-  ctx.lineWidth = 1.6;
-  ctx.stroke();
-  ctx.fillStyle = '#f5d266';
-  ctx.textAlign = 'center';
-  ctx.fillText(badge, W - padX - bw / 2, y + 1);
-
-  y += 84;
-
-  // Archetype Hero Card
-  const heroH = 264;
-  roundRectPath(ctx, padX, y, W - padX * 2, heroH, 28);
-  const heroGrad = ctx.createLinearGradient(padX, y, W - padX, y + heroH);
-  heroGrad.addColorStop(0, 'rgba(242, 201, 76, 0.14)');
-  heroGrad.addColorStop(1, 'rgba(239, 86, 86, 0.08)');
-  ctx.fillStyle = heroGrad;
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(242, 201, 76, 0.38)';
-  ctx.lineWidth = 2;
-  ctx.stroke();
-
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'top';
-  ctx.fillStyle = '#f2c94c';
-  ctx.font = `700 24px ${FONT_STACK}`;
-  ctx.fillText(
-    `基于 ${report.realRounds} 局真实日 K · ${report.totalTrades} 笔实盘成交诊断`,
-    W / 2,
-    y + 28,
-  );
-
-  ctx.fillStyle = '#ffffff';
-  ctx.font = `900 66px ${FONT_STACK}`;
-  ctx.fillText(report.archetypeTitle, W / 2, y + 78, W - padX * 2 - 48);
-
-  ctx.fillStyle = '#cfd8e4';
-  ctx.font = `500 26px ${FONT_STACK}`;
-  const tagLines = wrapText(ctx, report.archetypeTagline, W - padX * 2 - 64, 2);
-  tagLines.forEach((line, i) => {
-    ctx.fillText(line, W / 2, y + 170 + i * 36);
-  });
-
-  y += heroH + 34;
-
-  // 5-Dimension Capability Bars Card
-  const dimH = 510;
-  roundRectPath(ctx, padX, y, W - padX * 2, dimH, 26);
-  ctx.fillStyle = 'rgba(15, 20, 28, 0.94)';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.09)';
-  ctx.lineWidth = 1.8;
-  ctx.stroke();
-
   ctx.textAlign = 'left';
-  ctx.fillStyle = '#eef2f6';
-  ctx.font = `800 30px ${FONT_STACK}`;
-  ctx.fillText('五维交易性格雷达指标', padX + 34, y + 28);
+  ctx.fillStyle = C.white;
+  ctx.font = `700 32px ${FONT_STACK}`;
+  ctx.fillText('满仓拿住', padX, y);
 
-  let rowY = y + 92;
-  const barX = padX + 34;
-  const barW = W - padX * 2 - 68;
+  ctx.textAlign = 'right';
+  ctx.fillStyle = C.muted;
+  ctx.font = `500 22px ${FONT_STACK}`;
+  ctx.fillText('个人交易性格诊断报告', W - padX, y);
+
+  y += 42;
+  rule(padX, y, contentW);
+  y += 54;
+
+  // Archetype Hero (borderless)
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = C.gold;
+  ctx.font = `500 22px ${FONT_STACK}`;
+  ctx.fillText(
+    `基于 ${report.realRounds} 局真实日 K · ${report.totalTrades} 笔实盘成交`,
+    padX,
+    y,
+  );
+  y += 42;
+
+  ctx.fillStyle = C.white;
+  ctx.font = `700 72px ${FONT_STACK}`;
+  ctx.fillText(report.archetypeTitle, padX, y, contentW);
+  y += 96;
+
+  ctx.fillStyle = C.muted;
+  ctx.font = `400 26px ${FONT_STACK}`;
+  const tagLines = wrapText(ctx, report.archetypeTagline, contentW, 2);
+  tagLines.forEach((line, i) => {
+    ctx.fillText(line, padX, y + i * 38);
+  });
+  y += tagLines.length * 38 + 44;
+
+  rule(padX, y, contentW);
+  y += 46;
+
+  // 5-Dimension Minimalist Thin Bars (6px high on 1080w)
+  ctx.fillStyle = C.weak;
+  ctx.font = `500 21px ${FONT_STACK}`;
+  ctx.fillText('五维实盘指标', padX, y);
+  y += 48;
+
   for (const dim of report.dimensions) {
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#e5ebf2';
-    ctx.font = `700 25px ${FONT_STACK}`;
-    ctx.fillText(dim.label, barX, rowY);
+    ctx.fillStyle = C.white;
+    ctx.font = `600 26px ${FONT_STACK}`;
+    ctx.fillText(dim.label, padX, y);
 
-    ctx.fillStyle = '#8b95a3';
-    ctx.font = `600 22px ${FONT_STACK}`;
-    ctx.fillText(dim.note, barX + 165, rowY + 3);
+    ctx.fillStyle = C.muted;
+    ctx.font = `400 22px ${FONT_STACK}`;
+    ctx.fillText(dim.note, padX + 168, y + 3);
 
     ctx.textAlign = 'right';
     ctx.fillStyle = dim.color;
-    ctx.font = `900 28px ${FONT_STACK}`;
-    ctx.fillText(`${dim.score}`, barX + barW, rowY - 2);
+    ctx.font = `700 28px ${MONO}`;
+    ctx.fillText(`${dim.score}`, padX + contentW, y - 1);
 
-    // Track
-    const trackY = rowY + 38;
-    roundRectPath(ctx, barX, trackY, barW, 18, 9);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
-    ctx.fill();
+    const trackY = y + 42;
+    ctx.fillStyle = C.track;
+    ctx.fillRect(padX, trackY, contentW, 6);
 
-    // Fill
-    const fillW = Math.max(18, (barW * dim.score) / 100);
-    roundRectPath(ctx, barX, trackY, fillW, 18, 9);
+    const fillW = Math.max(8, (contentW * dim.score) / 100);
     ctx.fillStyle = dim.color;
-    ctx.fill();
+    ctx.fillRect(padX, trackY, fillW, 6);
 
-    rowY += 80;
+    y += 90;
   }
 
-  y += dimH + 30;
+  y += 14;
+  rule(padX, y, contentW);
+  y += 46;
 
-  // Deep Behavioral Anatomy Card
-  const deepH = 590;
-  roundRectPath(ctx, padX, y, W - padX * 2, deepH, 26);
-  ctx.fillStyle = 'rgba(255, 255, 255, 0.032)';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.1)';
-  ctx.lineWidth = 1.8;
-  ctx.stroke();
-
+  // Disposition Effect Anatomy (left 3px champagne gold accent bar, no box)
   ctx.textAlign = 'left';
-  ctx.fillStyle = '#f2c94c';
-  ctx.font = `800 28px ${FONT_STACK}`;
-  ctx.fillText('🔬 深度行为解剖 · 处置效应实测', padX + 34, y + 28);
+  ctx.fillStyle = C.weak;
+  ctx.font = `500 21px ${FONT_STACK}`;
+  ctx.fillText('处置效应实测', padX, y);
+  y += 40;
 
-  // Disposition summary box
-  roundRectPath(ctx, padX + 34, y + 80, W - padX * 2 - 68, 96, 18);
-  ctx.fillStyle = 'rgba(239, 86, 86, 0.12)';
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(239, 86, 86, 0.36)';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-
-  ctx.fillStyle = '#ffd0cc';
-  ctx.font = `700 25px ${FONT_STACK}`;
-  const dispLines = wrapText(ctx, report.dispositionSummary, W - padX * 2 - 116, 2);
+  ctx.fillStyle = C.white;
+  ctx.font = `600 28px ${FONT_STACK}`;
+  const dispLines = wrapText(ctx, report.dispositionSummary, contentW - 28, 2);
+  const barH = Math.max(38, dispLines.length * 40 - 6);
+  ctx.fillStyle = C.gold;
+  ctx.fillRect(padX, y + 2, 4, barH);
+  ctx.fillStyle = C.white;
   dispLines.forEach((line, i) => {
-    ctx.fillText(line, padX + 58, y + 98 + i * 34);
+    ctx.fillText(line, padX + 24, y + i * 40);
   });
+  y += dispLines.length * 40 + 40;
 
-  // 2x2 Key Metrics
-  const mGridY = y + 198;
-  const mGap = 18;
-  const mW = (W - padX * 2 - 68 - mGap) / 2;
-  const mH = 92;
+  // 2x2 Borderless Key Metrics
+  const cellW = contentW * 0.5;
   const metrics = [
     {
       label: '跑赢躺平胜率',
       value: `${Math.round(report.beatBuyHoldRate * 100)}%`,
-      color: report.beatBuyHoldRate >= 0.5 ? '#ff645c' : '#50c896',
+      color: report.beatBuyHoldRate >= 0.5 ? C.red : C.green,
     },
     {
       label: '追高买入比例',
       value: `${Math.round(report.chaseHighRate * 100)}%`,
-      color: report.chaseHighRate >= 0.4 ? '#f5a623' : '#eef2f6',
+      color: report.chaseHighRate >= 0.4 ? C.gold : C.white,
     },
     {
-      label: '高杠杆使用 / 爆仓',
-      value: `${Math.round(report.highLevRate * 100)}% · ${report.liquidationCount}次`,
-      color: report.liquidationCount > 0 ? '#ff4d6d' : '#eef2f6',
+      label: '高杠杆 / 爆仓',
+      value: `${Math.round(report.highLevRate * 100)}% · ${report.liquidationCount} 次`,
+      color: report.liquidationCount > 0 ? C.red : C.white,
     },
     {
       label: '平均持仓 / 摩擦损耗',
-      value: `${report.avgHoldDays.toFixed(1)}天 · ${(report.dragRatioPct * 100).toFixed(1)}%`,
-      color: '#f2c94c',
+      value: `${report.avgHoldDays.toFixed(1)} 天 · ${(report.dragRatioPct * 100).toFixed(1)}%`,
+      color: C.white,
     },
   ];
   metrics.forEach((m, idx) => {
     const col = idx % 2;
     const row = Math.floor(idx / 2);
-    const mx = padX + 34 + col * (mW + mGap);
-    const my = mGridY + row * (mH + 14);
-    roundRectPath(ctx, mx, my, mW, mH, 16);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.035)';
-    ctx.fill();
-    ctx.fillStyle = '#8b95a3';
-    ctx.font = `600 20px ${FONT_STACK}`;
-    ctx.fillText(m.label, mx + 20, my + 14);
+    const mx = padX + col * cellW + (col === 1 ? 40 : 0);
+    const my = y + row * 104;
+    ctx.fillStyle = C.weak;
+    ctx.font = `500 20px ${FONT_STACK}`;
+    ctx.fillText(m.label, mx, my);
     ctx.fillStyle = m.color;
-    ctx.font = `800 28px ${FONT_STACK}`;
-    ctx.fillText(m.value, mx + 20, my + 46);
+    ctx.font = `700 32px ${FONT_STACK}`;
+    ctx.fillText(m.value, mx, my + 30);
   });
+  y += 224;
 
-  // Advice bullets
-  let advY = mGridY + mH * 2 + 40;
-  ctx.fillStyle = '#9aa4b2';
-  ctx.font = `700 22px ${FONT_STACK}`;
-  ctx.fillText('定制盘感进化建议', padX + 34, advY);
-  advY += 36;
-  ctx.fillStyle = '#dce3ec';
-  ctx.font = `500 21px ${FONT_STACK}`;
+  rule(padX, y, contentW, C.ruleSoft);
+  y += 32;
+
+  // Tailored Advice
+  ctx.fillStyle = C.weak;
+  ctx.font = `500 20px ${FONT_STACK}`;
+  ctx.fillText('盘感复盘建议', padX, y);
+  y += 36;
+  ctx.fillStyle = C.muted;
+  ctx.font = `400 22px ${FONT_STACK}`;
   for (const bullet of report.adviceBullets.slice(0, 2)) {
-    const lines = wrapText(ctx, bullet, W - padX * 2 - 68, 2);
+    const clean = bullet.replace(/^•\s*/, '');
+    const lines = wrapText(ctx, `—  ${clean}`, contentW, 2);
     for (const l of lines) {
-      ctx.fillText(l, padX + 34, advY);
-      advY += 30;
+      ctx.fillText(l, padX, y);
+      y += 34;
     }
-    advY += 6;
+    y += 10;
   }
 
-  // Footer
-  const footerY = H - 122;
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.moveTo(padX, footerY - 22);
-  ctx.lineTo(W - padX, footerY - 22);
-  ctx.stroke();
-
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#8b95a3';
-  ctx.font = `500 23px ${FONT_STACK}`;
-  ctx.fillText('微信搜《满仓拿住！》· 真实历史原生日K盲测，测测你的真实交易性格', W / 2, footerY);
-  ctx.fillStyle = '#f2c94c';
-  ctx.font = `700 26px ${FONT_STACK}`;
-  ctx.fillText('42 段真实历史日 K · 零内购纯实力较量', W / 2, footerY + 38);
+  // Editorial Footer
+  const footerY = H - 144;
+  rule(padX, footerY - 26, contentW);
+  ctx.textAlign = 'left';
+  ctx.fillStyle = C.muted;
+  ctx.font = `400 21px ${FONT_STACK}`;
+  ctx.fillText('真实历史原生日 K 盲测 · 42 段历史行情', padX, footerY);
+  ctx.fillStyle = C.gold;
+  ctx.font = `500 23px ${MONO}`;
+  ctx.fillText('gnailz.github.io/hold-all-in', padX, footerY + 36);
 
   return canvas;
 }

@@ -143,23 +143,23 @@ export function evaluatePkOutcome(
   if (diffPct > 0.001) {
     return {
       status: 'win',
-      badgeText: `⚔️ 同盘 PK 胜出！领先 ${formatSignedPct(diffPct)}`,
-      headline: `成功碾压「${challenge.challengerTitle}」，快把战绩甩回群里！`,
+      badgeText: `同盘 PK 胜出 · 领先 ${formatSignedPct(diffPct)}`,
+      headline: `领先「${challenge.challengerTitle}」，发回群里继续对战`,
       diffPct,
     };
   }
   if (diffPct < -0.001) {
     return {
       status: 'lose',
-      badgeText: `⚔️ 同盘 PK 惜败 (${formatSignedPct(diffPct)})`,
-      headline: `被「${challenge.challengerTitle}」压制，再来一局还是换盘反杀？`,
+      badgeText: `同盘 PK 惜败 · ${formatSignedPct(diffPct)}`,
+      headline: `落后「${challenge.challengerTitle}」，再来一局或换盘反杀`,
       diffPct,
     };
   }
   return {
     status: 'tie',
-    badgeText: '⚔️ 同盘 PK 旗鼓相当！',
-    headline: `和「${challenge.challengerTitle}」打成平手，再来一盘分胜负！`,
+    badgeText: '同盘 PK 打成平手',
+    headline: `与「${challenge.challengerTitle}」旗鼓相当，再来一局分胜负`,
     diffPct: 0,
   };
 }

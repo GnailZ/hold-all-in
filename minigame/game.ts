@@ -60,7 +60,7 @@ function bootstrapMiniGame(): void {
       scenarioId: spec.scenarioId,
       seed: spec.seed,
     });
-    ui.showToast(`⚔️ 已锁定同盘 PK！目标收益 ${(spec.challengerRet * 100).toFixed(1)}%`);
+    ui.showToast(`已锁定同盘 PK · 目标 ${spec.challengerRet >= 0 ? '+' : ''}${(spec.challengerRet * 100).toFixed(1)}%`);
   };
 
   ui = new MiniGameCanvasUI(mainCanvas, {
@@ -98,12 +98,12 @@ function bootstrapMiniGame(): void {
 
     onToggleSound() {
       const muted = game.sound.toggleMute();
-      ui.showToast(muted ? '🔇 音效已静音' : '🔊 音效已开启', 1200);
+      ui.showToast(muted ? '音效已静音' : '音效已开启', 1200);
     },
 
     onSharePk() {
       const payload = share.shareCurrentChallenge(game.lastSummary, game.getActiveSeed());
-      ui.showToast(`⚔️ 已拉起微信群同盘 PK 分享`, 2000);
+      ui.showToast('已拉起微信群同盘 PK 分享', 2000);
       void payload;
     },
 
@@ -122,15 +122,15 @@ function bootstrapMiniGame(): void {
         return;
       }
       const res = await ads.showRewardedAd('buff', {
-        title: buff === 'feeFree' ? '🎬 领取本局免佣券' : '🛡️ 领取本局强平护盾',
+        title: buff === 'feeFree' ? '领取本局免佣券' : '领取本局强平护盾',
         subtitle:
           buff === 'feeFree'
-            ? '本局买卖 0 手续费，高频做 T 无负担'
+            ? '本局买卖零手续费，高频做 T 无负担'
             : '抵挡 1 次爆仓强平，自动平仓保住 15% 残血',
       });
       if (res.rewarded) {
         game.setRoundBuffs(buff === 'feeFree' ? { feeFree: true } : { liqShield: true });
-        ui.showToast(buff === 'feeFree' ? '✨ 本局免佣券已装备！' : '🛡️ 本局强平护盾已装备！', 2000);
+        ui.showToast(buff === 'feeFree' ? '本局免佣券已装备' : '本局强平护盾已装备', 1800);
       } else if (res.error) {
         ui.showToast(res.error, 2000);
       } else {
@@ -151,8 +151,8 @@ function bootstrapMiniGame(): void {
 
     async onAcceptRewind() {
       const res = await ads.showRewardedAd('rewind', {
-        title: '⏳ 时光倒流 5 秒复活',
-        subtitle: '回到 5 秒前 K 线位置与净值重新操盘（本局不污染每日纯洁榜）',
+        title: '时光倒流 5 秒复活',
+        subtitle: '回溯至 5 秒前 K 线与净值重新抉择',
       });
       if (res.rewarded) {
         ui.closeModal();
@@ -172,7 +172,7 @@ function bootstrapMiniGame(): void {
 
     async onDailyRetryWatchAd() {
       const res = await ads.showRewardedAd('daily-retry', {
-        title: '🔄 每日真盘再战一次',
+        title: '每日真盘再战一次',
         subtitle: '看完激励视频立即获得 1 次今日真盘挑战机会',
       });
       if (res.rewarded) {
@@ -180,7 +180,7 @@ function bootstrapMiniGame(): void {
         startDailyWithTicketIfNeeded();
         ui.closeModal();
         game.startNewRound(false);
-        ui.showToast('🔄 已开启每日真盘再战！', 1800);
+        ui.showToast('已开启每日真盘再战', 1800);
       } else {
         ui.showToast(res.error || '未看完视频，未能获得再战次数', 1800);
       }
@@ -193,7 +193,7 @@ function bootstrapMiniGame(): void {
       startDailyWithTicketIfNeeded();
       ui.closeModal();
       game.startNewRound(false);
-      ui.showToast('👥 转发群聊成功！免费再战每日真盘', 2000);
+      ui.showToast('转发群聊成功 · 免费再战每日真盘', 2000);
     },
 
     onPlayAgain() {
@@ -230,12 +230,12 @@ function bootstrapMiniGame(): void {
 
     async onUnlockDiagnosisByAd() {
       const res = await ads.showRewardedAd('diagnosis', {
-        title: '🔬 提前解锁深度交易性格诊断',
-        subtitle: '立即查看你的真实处置效应实测与定制盘感进化建议',
+        title: '提前解锁深度交易性格诊断',
+        subtitle: '立即查看你的真实处置效应实测与盘感复盘建议',
       });
       if (res.rewarded) {
         DiagnosisManager.unlockDeepByAd();
-        ui.showToast('🔬 深度交易性格诊断已永久解锁！', 2200);
+        ui.showToast('深度交易性格诊断已解锁', 2000);
       } else {
         ui.showToast(res.error || '需完整观看视频才能提前解锁', 1800);
       }
@@ -342,6 +342,7 @@ function bootstrapMiniGame(): void {
     selectRealSlice: (sliceId: string) => game.selectRealSliceForTesting(sliceId),
     selectScenario: (scenarioId: string) => game.selectScenarioForTesting(scenarioId),
     applyPkChallenge: (spec: PkChallengeSpec) => applyIncomingChallenge(spec),
+    openModeSheet: () => ui.openModeSheet(),
     openHistoryTab: (tab: 'records' | 'compendium' | 'diagnosis') => ui.openHistoryModal(tab),
     fastForwardSeconds: (sec: number) => {
       const steps = Math.ceil(sec / 0.05);
@@ -360,8 +361,18 @@ function bootstrapMiniGame(): void {
         ? renderPosterCanvas(game.lastSummary, game.lastPosterData)
         : null;
       return {
-        diagnosisPoster: { width: diagCanvas.width, height: diagCanvas.height },
-        battlePoster: battleCanvas ? { width: battleCanvas.width, height: battleCanvas.height } : null,
+        diagnosisPoster: {
+          width: diagCanvas.width,
+          height: diagCanvas.height,
+          dataUrl: typeof diagCanvas.toDataURL === 'function' ? diagCanvas.toDataURL('image/png') : null,
+        },
+        battlePoster: battleCanvas
+          ? {
+              width: battleCanvas.width,
+              height: battleCanvas.height,
+              dataUrl: typeof battleCanvas.toDataURL === 'function' ? battleCanvas.toDataURL('image/png') : null,
+            }
+          : null,
       };
     },
   };

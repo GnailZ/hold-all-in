@@ -77,7 +77,7 @@ export interface NewsEventSpec {
   /** Real market news category: ~40% lagged (insider front-run), ~30% rumor, ~30% flash */
   newsKind: NewsKind;
   tagType: NewsTagType;
-  /** Visual tag badge: 📡 延迟快讯 / 🟡 市场小作文 / ⚡ 盘中急电 */
+  /** Visual tag badge: 延迟快讯 / 市场小作文 / 盘中急电 */
   tagLabel: string;
   /** Short punchy headline — NEVER mentions real company/ticker names */
   headline: string;

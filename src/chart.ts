@@ -33,21 +33,18 @@ interface InlineFloatText {
 }
 
 const COLORS = {
-  bg: '#07090b',
-  red: '#ef5656',
-  redBright: '#ff645c',
-  green: '#50c896',
-  greenBright: '#5cdba5',
-  gold: '#f2c94c',
-  amber: '#f5a623',
-  crimson: '#ff3b5c',
-  magenta: '#ff4d94',
-  white: '#eef2f6',
-  muted: '#6e7681',
-  axisText: '#555d68',
-  grid: 'rgba(255, 255, 255, 0.035)',
-  zeroLine: 'rgba(255, 255, 255, 0.09)',
-  gapLine: 'rgba(165, 190, 232, 0.28)',
+  bg: '#080A0C',
+  red: '#E05A5A',
+  redBright: '#EE6B6B',
+  green: '#4DBE94',
+  greenBright: '#60CFA4',
+  gold: '#D8B86A',
+  white: '#ECEFF2',
+  muted: '#7E8690',
+  axisText: '#4B525B',
+  grid: 'rgba(255, 255, 255, 0.025)',
+  zeroLine: 'rgba(255, 255, 255, 0.08)',
+  gapLine: 'rgba(255, 255, 255, 0.14)',
 };
 
 function formatSignedYuan(val: number): string {
@@ -60,24 +57,6 @@ function formatSignedPct(val: number): string {
   const pct = val * 100;
   const sign = pct >= 0 ? '+' : '';
   return `${sign}${pct.toFixed(1)}%`;
-}
-
-function roundRectPath(
-  ctx: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  r: number,
-): void {
-  const radius = Math.min(r, w / 2, h / 2);
-  ctx.beginPath();
-  ctx.moveTo(x + radius, y);
-  ctx.arcTo(x + w, y, x + w, y + h, radius);
-  ctx.arcTo(x + w, y + h, x, y + h, radius);
-  ctx.arcTo(x, y + h, x, y, radius);
-  ctx.arcTo(x, y, x + w, y, radius);
-  ctx.closePath();
 }
 
 /**
@@ -259,34 +238,34 @@ export class KLineChart {
       w,
     );
 
-    // 1b. Subtle vertical shock beam on breaking news impact
+    // 1b. Subtle vertical hairline flash on breaking news impact
     if (state.newsImpactFlash > 0.01) {
       ctx.save();
-      const grad = ctx.createLinearGradient(headX - 24, 0, headX + 24, 0);
-      grad.addColorStop(0, 'rgba(242, 201, 76, 0)');
-      grad.addColorStop(0.5, `rgba(242, 201, 76, ${(state.newsImpactFlash * 0.2).toFixed(3)})`);
-      grad.addColorStop(1, 'rgba(242, 201, 76, 0)');
-      ctx.fillStyle = grad;
-      ctx.fillRect(headX - 24, padTop, 48, chartHeight);
+      ctx.strokeStyle = `rgba(216, 184, 106, ${(state.newsImpactFlash * 0.22).toFixed(3)})`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(headX, padTop);
+      ctx.lineTo(headX, padTop + chartHeight);
+      ctx.stroke();
       ctx.restore();
     }
 
-    // 2. Volume bars along bottom
-    const volBaseY = h - 18;
-    const volMaxH = Math.min(46, chartHeight * 0.14);
+    // 2. Restrained volume bars along bottom (<= 10% chart height, very low opacity)
+    const volBaseY = h - 14;
+    const volMaxH = Math.min(30, chartHeight * 0.095);
     for (const c of visible) {
       const isLive = c === state.currentCandle;
       const cx = isLive ? headX : indexToX(c.index);
       if (cx < -10 || cx > headX + 4) continue;
       const isUp = c.close >= c.open;
-      const barH = Math.max(2, c.volume * volMaxH);
-      ctx.fillStyle = isUp ? 'rgba(239, 86, 86, 0.22)' : 'rgba(80, 200, 150, 0.22)';
-      const barW = Math.max(2.2, stepX * 0.44);
+      const barH = Math.max(1.5, c.volume * volMaxH);
+      ctx.fillStyle = isUp ? 'rgba(224, 90, 90, 0.12)' : 'rgba(77, 190, 148, 0.12)';
+      const barW = Math.max(2, stepX * 0.4);
       ctx.fillRect(cx - barW / 2, volBaseY - barH, barW, barH);
     }
 
-    // 3. Candlesticks (with slightly crisper lower wick emphasis on Pin Bar washouts)
-    const bodyW = Math.max(2.4, Math.min(4.2, stepX * 0.46));
+    // 3. Sharp matte candlesticks
+    const bodyW = Math.max(2.2, Math.min(3.8, stepX * 0.44));
     for (const c of visible) {
       const isLive = c === state.currentCandle;
       const cx = isLive ? headX : indexToX(c.index);
@@ -298,11 +277,11 @@ export class KLineChart {
       const yHigh = priceToY(c.high);
       const yLow = priceToY(c.low);
 
-      const alpha = isLive ? 0.68 : c.isPinbar ? 0.62 : 0.42;
-      const color = isUp ? `rgba(239, 86, 86, ${alpha})` : `rgba(80, 200, 150, ${alpha})`;
-      ctx.strokeStyle = c.isPinbar ? 'rgba(242, 201, 76, 0.72)' : color;
+      const alpha = isLive ? 0.72 : c.isPinbar ? 0.62 : 0.44;
+      const color = isUp ? `rgba(224, 90, 90, ${alpha})` : `rgba(77, 190, 148, ${alpha})`;
+      ctx.strokeStyle = c.isPinbar ? 'rgba(216, 184, 106, 0.68)' : color;
       ctx.fillStyle = color;
-      ctx.lineWidth = c.isPinbar ? 1.35 : 1;
+      ctx.lineWidth = 1;
 
       ctx.beginPath();
       ctx.moveTo(cx, yHigh);
@@ -310,15 +289,15 @@ export class KLineChart {
       ctx.stroke();
 
       const topY = Math.min(yOpen, yClose);
-      const bodyH = Math.max(1.4, Math.abs(yClose - yOpen));
+      const bodyH = Math.max(1.2, Math.abs(yClose - yOpen));
       ctx.fillRect(cx - bodyW / 2, topY, bodyW, bodyH);
     }
 
-    // 4. Historical close line (breaks cleanly across overnight gaps!)
+    // 4. Historical close line (sharp 1.5px, breaks cleanly across gaps)
     if (visible.length >= 2) {
       ctx.save();
-      ctx.strokeStyle = 'rgba(218, 224, 232, 0.36)';
-      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = 'rgba(236, 239, 242, 0.30)';
+      ctx.lineWidth = 1.5;
       ctx.lineJoin = 'round';
       ctx.beginPath();
       visible.forEach((c, i) => {
@@ -337,7 +316,7 @@ export class KLineChart {
     const headPrice = state.currentCandle.close;
     const headY = priceToY(headPrice);
 
-    // 5. Active position highlight + Leverage Liquidation Line (⚠ 强平线)
+    // 5. Active position highlight + minimal Liquidation Line
     if (state.position) {
       const pos = state.position;
       const buyCoord = pos.buyIndex + pos.buyProgress;
@@ -346,33 +325,15 @@ export class KLineChart {
       const isProfit = pos.liveEquity >= pos.buyEquity;
       const activeColor =
         pos.pendingSell?.mode === 'limit_down'
-          ? COLORS.crimson
-          : pos.leverage === 5
-            ? isProfit
-              ? COLORS.magenta
-              : COLORS.crimson
-            : pos.leverage === 3
-              ? isProfit
-                ? COLORS.amber
-                : COLORS.green
-              : isProfit
-                ? COLORS.red
-                : COLORS.green;
-      const glowColor =
-        pos.pendingSell?.mode === 'limit_down'
-          ? 'rgba(255, 59, 92, 0.42)'
-          : pos.leverage === 5
-            ? 'rgba(255, 59, 120, 0.38)'
-            : pos.leverage === 3
-              ? 'rgba(245, 166, 35, 0.34)'
-              : isProfit
-                ? 'rgba(239, 86, 86, 0.32)'
-                : 'rgba(80, 200, 150, 0.30)';
+          ? COLORS.red
+          : isProfit
+            ? COLORS.red
+            : COLORS.green;
 
-      // Dashed cost baseline
+      // Subtle dashed cost baseline
       ctx.save();
-      ctx.setLineDash([4, 4]);
-      ctx.strokeStyle = isProfit ? 'rgba(242, 201, 76, 0.42)' : 'rgba(80, 200, 150, 0.38)';
+      ctx.setLineDash([3, 4]);
+      ctx.strokeStyle = isProfit ? 'rgba(216, 184, 106, 0.34)' : 'rgba(77, 190, 148, 0.30)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(Math.max(0, buyX), buyY);
@@ -380,7 +341,7 @@ export class KLineChart {
       ctx.stroke();
       ctx.restore();
 
-      // Glowing trajectory from buy to head
+      // Clean matte trajectory from buy to head (no heavy neon halo)
       const pts: Array<{ x: number; y: number }> = [{ x: buyX, y: buyY }];
       for (const c of visible) {
         if (c === state.currentCandle) continue;
@@ -399,8 +360,8 @@ export class KLineChart {
         ctx.lineTo(pts[0].x, buyY);
         ctx.closePath();
         const grad = ctx.createLinearGradient(0, Math.min(headY, buyY), 0, Math.max(headY, buyY) + 1);
-        grad.addColorStop(0, isProfit ? 'rgba(239, 86, 86, 0.16)' : 'rgba(80, 200, 150, 0.04)');
-        grad.addColorStop(1, isProfit ? 'rgba(239, 86, 86, 0.02)' : 'rgba(80, 200, 150, 0.16)');
+        grad.addColorStop(0, isProfit ? 'rgba(224, 90, 90, 0.10)' : 'rgba(77, 190, 148, 0.02)');
+        grad.addColorStop(1, isProfit ? 'rgba(224, 90, 90, 0.01)' : 'rgba(77, 190, 148, 0.10)');
         ctx.fillStyle = grad;
         ctx.fill();
         ctx.restore();
@@ -409,14 +370,10 @@ export class KLineChart {
         ctx.beginPath();
         ctx.moveTo(pts[0].x, pts[0].y);
         for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-        ctx.strokeStyle = glowColor;
-        ctx.lineWidth = pos.leverage === 5 ? 8 : 6.5;
+        ctx.strokeStyle = activeColor;
+        ctx.lineWidth = pos.leverage > 1 ? 2.2 : 1.9;
         ctx.lineJoin = 'round';
         ctx.lineCap = 'round';
-        ctx.stroke();
-
-        ctx.strokeStyle = activeColor;
-        ctx.lineWidth = pos.leverage === 5 ? 2.8 : 2.4;
         ctx.stroke();
         ctx.restore();
       }
@@ -440,19 +397,19 @@ export class KLineChart {
       const sellY = priceToY(ps.sellPrice);
 
       ctx.save();
-      ctx.setLineDash([4, 4]);
+      ctx.setLineDash([3, 4]);
       const isEscaping = headPrice < ps.sellPrice;
-      ctx.strokeStyle = isEscaping ? 'rgba(239, 86, 86, 0.42)' : 'rgba(80, 200, 150, 0.35)';
+      ctx.strokeStyle = isEscaping ? 'rgba(224, 90, 90, 0.36)' : 'rgba(77, 190, 148, 0.30)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(Math.max(0, sellX), sellY);
-      ctx.lineTo(headX + 26, sellY);
+      ctx.lineTo(headX + 22, sellY);
       ctx.stroke();
       ctx.restore();
 
       if (Math.abs(headY - sellY) > 6) {
         ctx.save();
-        ctx.strokeStyle = isEscaping ? 'rgba(239, 86, 86, 0.25)' : 'rgba(80, 200, 150, 0.22)';
+        ctx.strokeStyle = isEscaping ? 'rgba(224, 90, 90, 0.22)' : 'rgba(77, 190, 148, 0.20)';
         ctx.lineWidth = 1;
         ctx.setLineDash([2, 3]);
         ctx.beginPath();
@@ -476,8 +433,8 @@ export class KLineChart {
         ctx.beginPath();
         ctx.moveTo(pts[0].x, pts[0].y);
         for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
-        ctx.strokeStyle = 'rgba(240, 244, 250, 0.88)';
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = 'rgba(236, 239, 242, 0.78)';
+        ctx.lineWidth = 1.7;
         ctx.lineJoin = 'round';
         ctx.lineCap = 'round';
         ctx.stroke();
@@ -485,7 +442,7 @@ export class KLineChart {
       }
     }
 
-    // 7. Draw B / S trade markers
+    // 7. Draw B / S trade markers (minimal matte circles)
     for (const m of state.markers) {
       const mx = indexToX(m.candleIndex + m.progress);
       if (mx < -24 || mx > headX + 8) continue;
@@ -494,15 +451,15 @@ export class KLineChart {
       if (m.type === 'B') {
         ctx.save();
         ctx.beginPath();
-        ctx.arc(mx, my, 7.2, 0, Math.PI * 2);
+        ctx.arc(mx, my, 6.8, 0, Math.PI * 2);
         ctx.fillStyle = COLORS.gold;
         ctx.fill();
-        ctx.lineWidth = 1.5;
-        ctx.strokeStyle = 'rgba(7, 9, 11, 0.85)';
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = COLORS.bg;
         ctx.stroke();
 
-        ctx.fillStyle = '#0c0e11';
-        ctx.font = '700 9.5px -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif';
+        ctx.fillStyle = '#080A0C';
+        ctx.font = '700 9px -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText('B', mx, my + 0.5);
@@ -510,68 +467,56 @@ export class KLineChart {
       } else {
         const ret = m.returnPct ?? 0;
         const isWin = ret >= 0;
-        const badgeColor = m.isLiquidation ? COLORS.crimson : isWin ? COLORS.red : COLORS.green;
+        const badgeColor = m.isLiquidation ? COLORS.red : isWin ? COLORS.red : COLORS.green;
 
         ctx.save();
         ctx.beginPath();
-        ctx.arc(mx, my, m.isLiquidation ? 8.5 : 7.2, 0, Math.PI * 2);
+        ctx.arc(mx, my, m.isLiquidation ? 7.6 : 6.8, 0, Math.PI * 2);
         ctx.fillStyle = badgeColor;
         ctx.fill();
-        ctx.lineWidth = 1.6;
-        ctx.strokeStyle = 'rgba(7, 9, 11, 0.9)';
+        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = COLORS.bg;
         ctx.stroke();
 
-        ctx.fillStyle = '#ffffff';
-        ctx.font = '700 9.5px -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif';
+        ctx.fillStyle = '#080A0C';
+        ctx.font = '700 9px -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(m.isLiquidation ? '!' : 'S', mx, my + 0.5);
 
-        const pctLabel = m.isLiquidation ? '爆仓 -100%' : formatSignedPct(ret);
-        ctx.font = '700 10.5px -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif';
+        const pctLabel = m.isLiquidation ? '爆仓' : formatSignedPct(ret);
+        ctx.font = '600 10px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
         ctx.textAlign = 'right';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = badgeColor;
-        ctx.fillText(pctLabel, mx - 11, my);
+        ctx.fillText(pctLabel, mx - 10, my);
         ctx.restore();
       }
     }
 
-    // 8. Pulsing current price dot
+    // 8. Solid endpoint dot + single restrained pulse ring
     const dotColor = state.position
-      ? state.position.pendingSell?.mode === 'limit_down'
-        ? COLORS.crimson
-        : state.position.leverage === 5
-          ? COLORS.magenta
-          : state.position.leverage === 3
-            ? COLORS.amber
-            : headPrice >= state.position.buyPrice
-              ? COLORS.redBright
-              : COLORS.greenBright
+      ? headPrice >= state.position.buyPrice
+        ? COLORS.redBright
+        : COLORS.greenBright
       : COLORS.white;
 
-    const pulseSpeed = state.position?.leverage === 5 ? 650 : state.position?.leverage === 3 ? 920 : 1300;
+    const pulseSpeed = state.position?.leverage === 5 ? 900 : 1400;
     const pulsePhase = (state.nowMs % pulseSpeed) / pulseSpeed;
-    const pulseRadius = 5 + pulsePhase * (state.position?.leverage === 5 ? 18 : 13);
-    const pulseAlpha = (1 - pulsePhase) * (state.position?.leverage === 5 ? 0.65 : 0.45);
+    const pulseRadius = 4.5 + pulsePhase * 11;
+    const pulseAlpha = (1 - pulsePhase) * 0.34;
 
     ctx.save();
     ctx.beginPath();
     ctx.arc(headX, headY, pulseRadius, 0, Math.PI * 2);
     ctx.strokeStyle = dotColor;
     ctx.globalAlpha = pulseAlpha;
-    ctx.lineWidth = state.position?.leverage === 5 ? 2.2 : 1.6;
+    ctx.lineWidth = 1.2;
     ctx.stroke();
-
-    ctx.globalAlpha = 0.25;
-    ctx.beginPath();
-    ctx.arc(headX, headY, 8.5, 0, Math.PI * 2);
-    ctx.fillStyle = dotColor;
-    ctx.fill();
 
     ctx.globalAlpha = 1;
     ctx.beginPath();
-    ctx.arc(headX, headY, 4.2, 0, Math.PI * 2);
+    ctx.arc(headX, headY, 3.8, 0, Math.PI * 2);
     ctx.fillStyle = dotColor;
     ctx.fill();
     ctx.restore();
@@ -599,7 +544,7 @@ export class KLineChart {
 
     for (const gap of gaps) {
       const gx = indexToX(gap.candleIndex) - stepX * 0.5;
-      if (gx < -60 || gx > canvasW - 36) continue;
+      if (gx < -60 || gx > canvasW - 44) continue;
 
       const isUp = gap.gapPct >= 0;
       const yPrev = priceToY(gap.prevClose);
@@ -607,77 +552,48 @@ export class KLineChart {
 
       ctx.save();
       if (gap.isRealGap) {
-        // Native real historical gap band + crisp inline gap pill
+        // Minimal gap band + borderless micro-label
         const bandTop = Math.min(yPrev, yOpen);
-        const bandH = Math.max(2.5, Math.abs(yOpen - yPrev));
-        ctx.fillStyle = isUp ? 'rgba(239, 86, 86, 0.22)' : 'rgba(80, 200, 150, 0.22)';
-        ctx.fillRect(gx - 3.5, bandTop, 7, bandH);
-        ctx.strokeStyle = isUp ? 'rgba(255, 110, 102, 0.52)' : 'rgba(92, 219, 165, 0.52)';
-        ctx.lineWidth = 1;
-        ctx.strokeRect(gx - 3.5, bandTop, 7, bandH);
+        const bandH = Math.max(2, Math.abs(yOpen - yPrev));
+        ctx.fillStyle = isUp ? 'rgba(224, 90, 90, 0.16)' : 'rgba(77, 190, 148, 0.16)';
+        ctx.fillRect(gx - 2.5, bandTop, 5, bandH);
 
-        // Compact gap badge positioned near the gap (avoiding top clutter)
         const label = isUp
           ? `跳空 +${(gap.gapPct * 100).toFixed(1)}%`
           : `低开 ${(gap.gapPct * 100).toFixed(1)}%`;
-        ctx.font = '700 9.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
-        const tw = ctx.measureText(label).width;
-        const pillW = tw + 10;
-        const pillH = 16;
-        const clampedX = Math.max(8, Math.min(canvasW - 52 - pillW, gx - pillW / 2));
-        const rawPillY = isUp ? bandTop - pillH - 4 : bandTop + bandH + 4;
-        const pillY = Math.max(topY - 6, Math.min(bottomY - pillH - 4, rawPillY));
-
-        roundRectPath(ctx, clampedX, pillY, pillW, pillH, 5);
-        ctx.fillStyle = isUp ? 'rgba(239, 86, 86, 0.24)' : 'rgba(80, 200, 150, 0.24)';
-        ctx.fill();
-        ctx.strokeStyle = isUp ? 'rgba(255, 110, 102, 0.55)' : 'rgba(92, 219, 165, 0.55)';
-        ctx.lineWidth = 0.9;
-        ctx.stroke();
-
-        ctx.fillStyle = isUp ? '#ffa49e' : '#8ef0c7';
+        ctx.font = '500 9.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
+        const labelX = Math.max(28, Math.min(canvasW - 58, gx));
+        const rawY = isUp ? bandTop - 10 : bandTop + bandH + 10;
+        const labelY = Math.max(topY, Math.min(bottomY - 8, rawY));
+        ctx.fillStyle = isUp ? 'rgba(238, 107, 107, 0.85)' : 'rgba(96, 207, 164, 0.85)';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(label, clampedX + pillW / 2, pillY + pillH / 2 + 0.5);
+        ctx.fillText(label, labelX, labelY);
       } else {
-        // Scripted 4-day overnight vertical dashed divider
-        ctx.setLineDash([4, 4]);
+        // Scripted 4-day overnight vertical dashed hairline + borderless text
+        ctx.setLineDash([3, 4]);
         ctx.strokeStyle = COLORS.gapLine;
-        ctx.lineWidth = 1.1;
+        ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.moveTo(gx, topY - 10);
+        ctx.moveTo(gx, topY - 8);
         ctx.lineTo(gx, bottomY);
         ctx.stroke();
 
-        // Highlighted gap jump band between prevClose and openPrice
         ctx.setLineDash([]);
         const bandTop = Math.min(yPrev, yOpen);
         const bandH = Math.max(2, Math.abs(yOpen - yPrev));
-        ctx.fillStyle = isUp ? 'rgba(239, 86, 86, 0.14)' : 'rgba(80, 200, 150, 0.14)';
-        ctx.fillRect(gx - 3, bandTop, 6, bandH);
+        ctx.fillStyle = isUp ? 'rgba(224, 90, 90, 0.14)' : 'rgba(77, 190, 148, 0.14)';
+        ctx.fillRect(gx - 2.5, bandTop, 5, bandH);
 
-        // Pill tag: Day 2 跳空 +9.2% / Day 2 低开 -10.4%
         const label = isUp
-          ? `Day ${gap.day} 跳空 +${(gap.gapPct * 100).toFixed(1)}%`
-          : `Day ${gap.day} 低开 ${(gap.gapPct * 100).toFixed(1)}%`;
-        ctx.font = '700 10px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
-        const tw = ctx.measureText(label).width;
-        const pillW = tw + 12;
-        const pillH = 18;
-        const clampedX = Math.max(8, Math.min(canvasW - 50 - pillW, gx - pillW / 2));
-        const pillY = topY - 12;
-
-        roundRectPath(ctx, clampedX, pillY, pillW, pillH, 6);
-        ctx.fillStyle = isUp ? 'rgba(239, 86, 86, 0.22)' : 'rgba(80, 200, 150, 0.22)';
-        ctx.fill();
-        ctx.strokeStyle = isUp ? 'rgba(255, 110, 102, 0.5)' : 'rgba(92, 219, 165, 0.5)';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-
-        ctx.fillStyle = isUp ? '#ff9690' : '#85ecc0';
+          ? `Day ${gap.day} +${(gap.gapPct * 100).toFixed(1)}%`
+          : `Day ${gap.day} ${(gap.gapPct * 100).toFixed(1)}%`;
+        ctx.font = '500 10px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
+        const labelX = Math.max(36, Math.min(canvasW - 56, gx));
+        ctx.fillStyle = isUp ? 'rgba(238, 107, 107, 0.85)' : 'rgba(96, 207, 164, 0.85)';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(label, clampedX + pillW / 2, pillY + pillH / 2 + 0.5);
+        ctx.fillText(label, labelX, topY - 12);
       }
       ctx.restore();
     }
@@ -696,45 +612,24 @@ export class KLineChart {
     const clampedY = Math.max(topY + 14, Math.min(bottomY - 12, rawLiqY));
     const isOffBottom = rawLiqY > bottomY - 12;
     const distPct = headPrice > 0 ? Math.max(0, (headPrice - liqPrice) / headPrice) : 0;
-    const dangerPulse = distPct < 0.08 ? 0.68 + 0.32 * Math.sin(nowMs / 110) : 0.85;
+    const dangerAlpha = distPct < 0.08 ? 0.65 + 0.35 * Math.sin(nowMs / 160) : 0.72;
 
     ctx.save();
-    if (!isOffBottom && bottomY > clampedY) {
-      const dangerGrad = ctx.createLinearGradient(0, clampedY, 0, Math.min(bottomY, clampedY + 46));
-      dangerGrad.addColorStop(0, `rgba(255, 59, 92, ${(0.18 * dangerPulse).toFixed(3)})`);
-      dangerGrad.addColorStop(1, 'rgba(255, 59, 92, 0)');
-      ctx.fillStyle = dangerGrad;
-      ctx.fillRect(0, clampedY, w, Math.min(46, bottomY - clampedY));
-    }
-
-    ctx.setLineDash([6, 4]);
-    ctx.strokeStyle = `rgba(255, 59, 92, ${dangerPulse.toFixed(3)})`;
-    ctx.lineWidth = distPct < 0.08 ? 2 : 1.5;
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = `rgba(224, 90, 90, ${dangerAlpha.toFixed(3)})`;
+    ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(0, clampedY);
-    ctx.lineTo(w - 86, clampedY);
+    ctx.lineTo(w - 54, clampedY);
     ctx.stroke();
 
     ctx.setLineDash([]);
-    const label = isOffBottom ? `↓ ⚠ 强平线` : `⚠ 强平线`;
-    ctx.font = '700 10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
-    const textW = ctx.measureText(label).width;
-    const pillW = textW + 14;
-    const pillH = 20;
-    const pillX = w - pillW - 8;
-    const pillY = clampedY - pillH / 2;
-
-    roundRectPath(ctx, pillX, pillY, pillW, pillH, 6);
-    ctx.fillStyle = `rgba(255, 45, 85, ${(0.88 * dangerPulse).toFixed(3)})`;
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255, 190, 200, 0.45)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    ctx.fillStyle = '#ffffff';
-    ctx.textAlign = 'center';
+    const label = isOffBottom ? '↓ 强平线' : '强平线';
+    ctx.font = '600 10px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
+    ctx.fillStyle = `rgba(238, 107, 107, ${Math.min(1, dangerAlpha + 0.15).toFixed(3)})`;
+    ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
-    ctx.fillText(label, pillX + pillW / 2, clampedY + 0.5);
+    ctx.fillText(label, w - 10, clampedY + 0.5);
     ctx.restore();
   }
 
@@ -777,7 +672,7 @@ export class KLineChart {
 
       const labelPct = Math.round(rounded * 100);
       const label = labelPct > 0 ? `+${labelPct}%` : `${labelPct}%`;
-      ctx.fillStyle = isZero ? '#7c8591' : COLORS.axisText;
+      ctx.fillStyle = isZero ? COLORS.muted : COLORS.axisText;
       ctx.fillText(label, rightAxisX, y);
     }
     ctx.restore();
@@ -810,21 +705,19 @@ export class KLineChart {
       const isProfit = totalPnl >= 0;
       const mainColor = isProfit ? COLORS.redBright : COLORS.greenBright;
 
-      // Status chip above PnL: limit-down / matching / lock / leverage
+      // Borderless status micro-line above PnL
       if (pos.pendingSell?.mode === 'limit_down') {
-        ctx.font = '800 10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
-        ctx.fillStyle = COLORS.crimson;
-        ctx.fillText('⚠ 跌停排队中', x, clampedY - 22, maxLabelWidth);
+        ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
+        ctx.fillStyle = COLORS.redBright;
+        ctx.fillText('跌停排队中', x, clampedY - 22, maxLabelWidth);
       } else if (pos.pendingSell) {
-        ctx.font = '800 10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
+        ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
         ctx.fillStyle = COLORS.gold;
-        ctx.fillText('撮合卖出中...', x, clampedY - 22, maxLabelWidth);
+        ctx.fillText('撮合卖出中', x, clampedY - 22, maxLabelWidth);
       } else if (pos.leverage > 1) {
-        const is5x = pos.leverage === 5;
-        const levText = is5x ? '5x ⚡ 狂暴' : '3x 🔥 杠杆';
-        ctx.font = '800 10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
-        ctx.fillStyle = is5x ? COLORS.magenta : COLORS.amber;
-        ctx.fillText(levText, x, clampedY - 22, maxLabelWidth);
+        ctx.font = '600 10.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
+        ctx.fillStyle = COLORS.gold;
+        ctx.fillText(`${pos.leverage}x 杠杆`, x, clampedY - 22, maxLabelWidth);
       }
 
       const mainText = formatSignedYuan(totalPnl);
@@ -833,7 +726,7 @@ export class KLineChart {
       ctx.fillText(mainText, x, clampedY - 3, maxLabelWidth);
 
       ctx.font = '500 11px -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif';
-      ctx.fillStyle = '#8b949e';
+      ctx.fillStyle = COLORS.muted;
       ctx.fillText(`股价 ${formatSignedPct(stockPct)}`, x, clampedY + 15, maxLabelWidth);
     } else if (state.postSell && state.mode === 'playing') {
       const ps = state.postSell;
