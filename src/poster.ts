@@ -1,5 +1,12 @@
 import { getBuyHoldVerdict } from './game';
+import { platform, type Canvas2DLike } from './platform';
 import type { PosterRoundData, RoundSummary } from './types';
+
+export interface PosterRenderOptions {
+  footerTagline?: string;
+  footerUrl?: string;
+  pkBanner?: string;
+}
 
 const POSTER_W = 1080;
 const POSTER_H = 1920;
@@ -72,14 +79,23 @@ function wrapTextLines(
 export function renderPosterCanvas(
   summary: RoundSummary,
   snapshot: PosterRoundData | null,
-): HTMLCanvasElement {
-  const canvas = document.createElement('canvas');
-  canvas.width = POSTER_W;
-  canvas.height = POSTER_H;
+  options?: PosterRenderOptions,
+): Canvas2DLike {
+  const canvas = platform.createOffscreenCanvas(POSTER_W, POSTER_H);
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     throw new Error('Could not acquire 2D context for poster');
   }
+  drawPosterToContext(ctx, summary, snapshot, options);
+  return canvas;
+}
+
+export function drawPosterToContext(
+  ctx: CanvasRenderingContext2D,
+  summary: RoundSummary,
+  snapshot: PosterRoundData | null,
+  options?: PosterRenderOptions,
+): void {
 
   const isRealMode = Boolean(summary.realSymbol && summary.realName);
   const isProfit = summary.totalPnl >= 0;
@@ -260,13 +276,15 @@ export function renderPosterCanvas(
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
 
-  const statusPill = summary.pinbarLiquidated
-    ? '💥 插针定点爆破 · 归零出局'
-    : summary.overnightLiquidated
-      ? '💥 跳空穿仓爆仓 · 归零'
-      : summary.liquidated
-        ? '💥 强平爆仓 · 归零出局'
-        : `跑赢了 ${summary.beatPct}% 的散户`;
+  const statusPill = options?.pkBanner
+    ? options.pkBanner
+    : summary.pinbarLiquidated
+      ? '💥 插针定点爆破 · 归零出局'
+      : summary.overnightLiquidated
+        ? '💥 跳空穿仓爆仓 · 归零'
+        : summary.liquidated
+          ? '💥 强平爆仓 · 归零出局'
+          : `跑赢了 ${summary.beatPct}% 的散户`;
   ctx.font = `700 24px ${FONT_STACK}`;
   const spW = ctx.measureText(statusPill).width + 46;
   roundRectPath(ctx, (POSTER_W - spW) / 2, cursorY, spW, 44, 22);
@@ -572,14 +590,16 @@ export function renderPosterCanvas(
   ctx.textBaseline = 'top';
   ctx.fillStyle = '#7c8694';
   ctx.font = `500 22px ${FONT_STACK}`;
-  ctx.fillText('真实历史原生日K盲测 · 你能跑赢开局躺平死拿吗？', POSTER_W / 2, footerY - 4);
+  ctx.fillText(
+    options?.footerTagline ?? '真实历史原生日K盲测 · 你能跑赢开局躺平死拿吗？',
+    POSTER_W / 2,
+    footerY - 4,
+  );
 
   ctx.fillStyle = '#f2c94c';
   ctx.font = `700 28px ui-monospace, SFMono-Regular, Menlo, monospace`;
-  ctx.fillText('gnailz.github.io/hold-all-in', POSTER_W / 2, footerY + 30);
+  ctx.fillText(options?.footerUrl ?? 'gnailz.github.io/hold-all-in', POSTER_W / 2, footerY + 30);
   ctx.restore();
-
-  return canvas;
 }
 
 function drawMiniKLine(
@@ -747,7 +767,7 @@ export async function downloadPosterPng(
   summary: RoundSummary,
   snapshot: PosterRoundData | null,
 ): Promise<{ dataUrl: string; filename: string }> {
-  const canvas = renderPosterCanvas(summary, snapshot);
+  const canvas = renderPosterCanvas(summary, snapshot) as HTMLCanvasElement;
   const dataUrl = canvas.toDataURL('image/png');
   const tag =
     summary.playMode === 'daily-real' && summary.dailyDate

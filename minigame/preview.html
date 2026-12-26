@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>《满仓拿住！》微信小游戏运行时仿真预览</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #07090d;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", sans-serif;
+      user-select: none;
+      touch-action: none;
+    }
+    #stage {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+    }
+    #stage canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: none;
+    }
+    /* Visual WeChat Mini Game status bar + top-right capsule mock (pointer-events: none) */
+    .wx-status-bar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 44px;
+      padding: 12px 22px 0;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      color: rgba(255, 255, 255, 0.86);
+      font-size: 13px;
+      font-weight: 700;
+      pointer-events: none;
+      z-index: 20;
+    }
+    .wx-capsule {
+      position: fixed;
+      top: 51px;
+      right: 7px;
+      width: 87px;
+      height: 32px;
+      border-radius: 16px;
+      background: rgba(20, 24, 32, 0.72);
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      display: flex;
+      align-items: center;
+      justify-content: space-evenly;
+      pointer-events: none;
+      z-index: 25;
+      backdrop-filter: blur(8px);
+    }
+    .wx-capsule-dots {
+      display: flex;
+      gap: 3px;
+      align-items: center;
+    }
+    .wx-capsule-dots span {
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: #ffffff;
+    }
+    .wx-capsule-dots span:nth-child(2) {
+      width: 5px;
+      height: 5px;
+    }
+    .wx-capsule-divider {
+      width: 1px;
+      height: 16px;
+      background: rgba(255, 255, 255, 0.22);
+    }
+    .wx-capsule-ring {
+      width: 15px;
+      height: 15px;
+      border-radius: 50%;
+      border: 2px solid #ffffff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .wx-capsule-ring::after {
+      content: "";
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: #ffffff;
+    }
+    .wx-home-bar {
+      position: fixed;
+      bottom: 8px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 134px;
+      height: 5px;
+      border-radius: 3px;
+      background: rgba(255, 255, 255, 0.28);
+      pointer-events: none;
+      z-index: 20;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage"></div>
+  <div class="wx-status-bar">
+    <span>14:20</span>
+    <span>5G ▮▮▮ 100%</span>
+  </div>
+  <div class="wx-capsule" aria-hidden="true">
+    <div class="wx-capsule-dots"><span></span><span></span><span></span></div>
+    <div class="wx-capsule-divider"></div>
+    <div class="wx-capsule-ring"></div>
+  </div>
+  <div class="wx-home-bar" aria-hidden="true"></div>
+
+  <script>
+    (function setupWeChatSimulator() {
+      const STORAGE_PREFIX = 'wx_sim_::';
+      const stage = document.getElementById('stage');
+      let mainCanvasCreated = false;
+      let mainCanvas = null;
+
+      const touchStartCbs = [];
+      const touchMoveCbs = [];
+      const touchEndCbs = [];
+      const touchCancelCbs = [];
+      const showCbs = [];
+      const hideCbs = [];
+      let shareAppMessageCb = null;
+
+      const simLog = {
+        shares: [],
+        savedPosters: [],
+        vibrations: [],
+        modals: [],
+        toasts: [],
+        errors: [],
+      };
+      window.__WX_SIM_LOG__ = simLog;
+
+      function parseUrlQuery() {
+        const out = {};
+        const params = new URLSearchParams(window.location.search);
+        params.forEach((v, k) => {
+          out[k] = v;
+        });
+        return out;
+      }
+
+      function getMetrics() {
+        const w = window.innerWidth || 390;
+        const h = window.innerHeight || 844;
+        const dpr = Math.min(window.devicePixelRatio || 2, 3);
+        const statusBarHeight = 47;
+        const safeBottom = 34;
+        return {
+          pixelRatio: dpr,
+          screenWidth: w,
+          screenHeight: h,
+          windowWidth: w,
+          windowHeight: h,
+          statusBarHeight,
+          safeArea: {
+            left: 0,
+            right: w,
+            top: statusBarHeight,
+            bottom: h - safeBottom,
+            width: w,
+            height: h - statusBarHeight - safeBottom,
+          },
+        };
+      }
+
+      function attachTempFilePath(canvas) {
+        canvas.toTempFilePath = function (opts) {
+          try {
+            const out = document.createElement('canvas');
+            out.width = opts.destWidth || canvas.width;
+            out.height = opts.destHeight || canvas.height;
+            const octx = out.getContext('2d');
+            octx.drawImage(canvas, 0, 0, out.width, out.height);
+            const dataUrl = out.toDataURL(opts.fileType === 'jpg' ? 'image/jpeg' : 'image/png', opts.quality || 1);
+            if (opts.success) opts.success({ tempFilePath: dataUrl });
+          } catch (err) {
+            if (opts.fail) opts.fail(err);
+          }
+        };
+      }
+
+      function bindMainCanvasInputs(el) {
+        let mouseDown = false;
+        const makeEvt = (id, x, y) => ({
+          touches: [{ identifier: id, clientX: x, clientY: y, pageX: x, pageY: y }],
+          changedTouches: [{ identifier: id, clientX: x, clientY: y, pageX: x, pageY: y }],
+          timeStamp: Date.now(),
+        });
+
+        el.addEventListener('touchstart', (e) => {
+          e.preventDefault();
+          const payload = {
+            touches: Array.from(e.touches).map((t) => ({ identifier: t.identifier, clientX: t.clientX, clientY: t.clientY })),
+            changedTouches: Array.from(e.changedTouches).map((t) => ({ identifier: t.identifier, clientX: t.clientX, clientY: t.clientY })),
+            timeStamp: e.timeStamp,
+          };
+          touchStartCbs.forEach((cb) => cb(payload));
+        }, { passive: false });
+
+        el.addEventListener('touchmove', (e) => {
+          e.preventDefault();
+          const payload = {
+            touches: Array.from(e.touches).map((t) => ({ identifier: t.identifier, clientX: t.clientX, clientY: t.clientY })),
+            changedTouches: Array.from(e.changedTouches).map((t) => ({ identifier: t.identifier, clientX: t.clientX, clientY: t.clientY })),
+            timeStamp: e.timeStamp,
+          };
+          touchMoveCbs.forEach((cb) => cb(payload));
+        }, { passive: false });
+
+        el.addEventListener('touchend', (e) => {
+          e.preventDefault();
+          const payload = {
+            touches: Array.from(e.touches).map((t) => ({ identifier: t.identifier, clientX: t.clientX, clientY: t.clientY })),
+            changedTouches: Array.from(e.changedTouches).map((t) => ({ identifier: t.identifier, clientX: t.clientX, clientY: t.clientY })),
+            timeStamp: e.timeStamp,
+          };
+          touchEndCbs.forEach((cb) => cb(payload));
+        }, { passive: false });
+
+        el.addEventListener('touchcancel', (e) => {
+          const payload = {
+            touches: [],
+            changedTouches: Array.from(e.changedTouches).map((t) => ({ identifier: t.identifier, clientX: t.clientX, clientY: t.clientY })),
+            timeStamp: e.timeStamp,
+          };
+          touchCancelCbs.forEach((cb) => cb(payload));
+        });
+
+        // Mouse bridge for desktop debugging & Playwright mouse drag
+        el.addEventListener('mousedown', (e) => {
+          mouseDown = true;
+          const payload = makeEvt(0, e.clientX, e.clientY);
+          touchStartCbs.forEach((cb) => cb(payload));
+        });
+        window.addEventListener('mousemove', (e) => {
+          if (!mouseDown) return;
+          const payload = makeEvt(0, e.clientX, e.clientY);
+          touchMoveCbs.forEach((cb) => cb(payload));
+        });
+        window.addEventListener('mouseup', (e) => {
+          if (!mouseDown) return;
+          mouseDown = false;
+          const payload = {
+            touches: [],
+            changedTouches: [{ identifier: 0, clientX: e.clientX, clientY: e.clientY }],
+            timeStamp: Date.now(),
+          };
+          touchEndCbs.forEach((cb) => cb(payload));
+        });
+      }
+
+      window.wx = {
+        createCanvas() {
+          const canvas = document.createElement('canvas');
+          attachTempFilePath(canvas);
+          if (!mainCanvasCreated) {
+            mainCanvasCreated = true;
+            mainCanvas = canvas;
+            const m = getMetrics();
+            canvas.width = Math.round(m.windowWidth * m.pixelRatio);
+            canvas.height = Math.round(m.windowHeight * m.pixelRatio);
+            stage.appendChild(canvas);
+            bindMainCanvasInputs(canvas);
+          }
+          return canvas;
+        },
+        getWindowInfo() {
+          return getMetrics();
+        },
+        getSystemInfoSync() {
+          return getMetrics();
+        },
+        getMenuButtonBoundingClientRect() {
+          const m = getMetrics();
+          return {
+            width: 87,
+            height: 32,
+            top: 51,
+            right: m.windowWidth - 7,
+            bottom: 83,
+            left: m.windowWidth - 94,
+          };
+        },
+        onTouchStart(cb) { touchStartCbs.push(cb); },
+        onTouchMove(cb) { touchMoveCbs.push(cb); },
+        onTouchEnd(cb) { touchEndCbs.push(cb); },
+        onTouchCancel(cb) { touchCancelCbs.push(cb); },
+        vibrateShort(opts) {
+          simLog.vibrations.push({ type: opts?.type || 'light', ts: Date.now() });
+        },
+        createWebAudioContext() {
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          return Ctx ? new Ctx() : null;
+        },
+        createRewardedVideoAd(opts) {
+          const closeCbs = [];
+          const errCbs = [];
+          const loadCbs = [];
+          return {
+            load() {
+              loadCbs.forEach((c) => c());
+              return Promise.resolve();
+            },
+            show() {
+              setTimeout(() => closeCbs.forEach((c) => c({ isEnded: true })), 200);
+              return Promise.resolve();
+            },
+            onLoad(cb) { loadCbs.push(cb); },
+            onError(cb) { errCbs.push(cb); },
+            offError(cb) {
+              const i = errCbs.indexOf(cb);
+              if (i >= 0) errCbs.splice(i, 1);
+            },
+            onClose(cb) { closeCbs.push(cb); },
+            offClose(cb) {
+              const i = closeCbs.indexOf(cb);
+              if (i >= 0) closeCbs.splice(i, 1);
+            },
+            _adUnitId: opts?.adUnitId || '',
+          };
+        },
+        showShareMenu() {},
+        onShareAppMessage(cb) { shareAppMessageCb = cb; },
+        onShareTimeline() {},
+        shareAppMessage(opts) {
+          simLog.shares.push({ ...opts, ts: Date.now() });
+        },
+        getLaunchOptionsSync() {
+          return { scene: 1007, query: parseUrlQuery() };
+        },
+        onShow(cb) { showCbs.push(cb); },
+        onHide(cb) { hideCbs.push(cb); },
+        getStorageSync(key) {
+          const raw = window.localStorage.getItem(STORAGE_PREFIX + key);
+          return raw === null ? '' : raw;
+        },
+        setStorageSync(key, data) {
+          window.localStorage.setItem(STORAGE_PREFIX + key, typeof data === 'string' ? data : JSON.stringify(data));
+        },
+        removeStorageSync(key) {
+          window.localStorage.removeItem(STORAGE_PREFIX + key);
+        },
+        canvasToTempFilePath(opts) {
+          const target = opts.canvas || mainCanvas;
+          if (target && typeof target.toTempFilePath === 'function') {
+            target.toTempFilePath(opts);
+          } else if (opts.fail) {
+            opts.fail(new Error('No target canvas'));
+          }
+        },
+        saveImageToPhotosAlbum(opts) {
+          simLog.savedPosters.push({
+            filePath: opts.filePath,
+            size: opts.filePath ? opts.filePath.length : 0,
+            ts: Date.now(),
+          });
+          if (opts.success) opts.success();
+        },
+        showModal(opts) {
+          simLog.modals.push(opts);
+          if (opts.success) opts.success({ confirm: true, cancel: false });
+        },
+        openSetting(opts) {
+          if (opts && opts.success) opts.success({ authSetting: { 'scope.writePhotosAlbum': true } });
+        },
+        showToast(opts) {
+          simLog.toasts.push(opts);
+        },
+      };
+
+      window.__WX_SIM__ = {
+        triggerOnShow(query) {
+          showCbs.forEach((cb) => cb({ scene: 1044, query }));
+        },
+        getSharePreview() {
+          return shareAppMessageCb ? shareAppMessageCb() : null;
+        },
+      };
+
+      window.addEventListener('error', (e) => {
+        simLog.errors.push(e.message || String(e));
+      });
+      window.addEventListener('unhandledrejection', (e) => {
+        simLog.errors.push(String(e.reason || e));
+      });
+    })();
+  </script>
+  <script src="../dist-minigame/game.js"></script>
+</body>
+</html>

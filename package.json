@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:minigame": "tsc -p minigame/tsconfig.json --noEmit && node scripts/build-minigame.mjs",
     "preview": "vite preview",
     "deploy": "npm run build && wrangler deploy"
   },

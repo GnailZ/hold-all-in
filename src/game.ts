@@ -1,6 +1,7 @@
 import { SoundEngine } from './audio';
 import { KLineChart } from './chart';
-import { MonsterMarket } from './market';
+import { MonsterMarket, type MarketSnapshot } from './market';
+import { platform, type Canvas2DLike } from './platform';
 import {
   REAL_MARKET_SLICES,
   getDailyRealSpec,
@@ -62,6 +63,51 @@ export interface HudSnapshot {
   pendingSell: PendingSellOrder | null;
   totalFrictionCost: number;
   totalSlippageCost: number;
+  feeFreeActive: boolean;
+  liqShieldRemaining: number;
+  usedRewindInRound: boolean;
+  awaitingRewindDecision: boolean;
+}
+
+export interface RoundBuffs {
+  feeFree: boolean;
+  liqShield: boolean;
+}
+
+export interface ChallengeLock {
+  playMode: PlayMode;
+  sliceId?: string;
+  scenarioId?: string;
+  seed?: number;
+}
+
+interface RewindSnapshot {
+  elapsedSec: number;
+  market: MarketSnapshot;
+  cashEquity: number;
+  currentEquity: number;
+  hadOpenPosition: boolean;
+  markers: TradeMarker[];
+  trades: CompletedTrade[];
+  nextTradeId: number;
+  maxLeverageUsedInRound: LeverageTier;
+  totalFrictionCost: number;
+  totalSlippageCost: number;
+  nextBrokerRoastTrade: number;
+  overnightTradesCount: number;
+  overnightNetPnl: number;
+  overnightBestGapPct: number;
+  overnightWorstGapPct: number;
+  overnightLiquidated: boolean;
+  pinbarLiquidated: boolean;
+  limitDownTrapCount: number;
+  knifeCatchLossCount: number;
+  roundPeakReturnPct: number;
+  bestSingleTradePct: number;
+  triggeredNewsIds: string[];
+  activeNews: ActiveNewsState | null;
+  newsImpactFlash: number;
+  liqShieldRemaining: number;
 }
 
 export interface GameUICallbacks {
@@ -78,6 +124,11 @@ export interface GameUICallbacks {
   onClearAllOverlays?: () => void;
   onAtmosphere: (kind: 'surge' | 'escape' | 'crash' | 'dip' | 'liquidation', intensity: number) => void;
   onRoundEnded: (summary: RoundSummary, posterData: PosterRoundData) => void;
+  /** Optional IAA rewind hook: return true to freeze liquidation and present 5s rewind offer */
+  onLiquidationOfferRewind?: (info: {
+    cause: 'normal' | 'overnight' | 'pinbar';
+    rewindSecAvailable: number;
+  }) => boolean;
 }
 
 const HISTORY_STORAGE_KEY = 'hold_all_in_history_v1';
@@ -101,14 +152,7 @@ function formatYuanInt(val: number): string {
 }
 
 function vibrate(pattern: number | number[]): void {
-  try {
-    if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return;
-    const ua = (navigator as Navigator & { userActivation?: { hasBeenActive?: boolean } }).userActivation;
-    if (ua && !ua.hasBeenActive) return;
-    navigator.vibrate(pattern);
-  } catch {
-    // ignore unsupported browsers
-  }
+  platform.vibrate(pattern);
 }
 
 export interface BuyHoldVerdict {
@@ -221,15 +265,28 @@ export class HoldAllInGame {
   public lastSummary: RoundSummary | null = null;
   public lastPosterData: PosterRoundData | null = null;
 
+  // Mini Game IAA buffs, 5s rewind ring buffer & group PK challenge lock
+  private feeFreeArmed = false;
+  private liqShieldArmed = false;
+  private feeFreeActive = false;
+  private liqShieldRemaining = 0;
+  private usedLiqShieldInRound = false;
+  private usedRewindInRound = false;
+  private awaitingRewindDecision = false;
+  private roundElapsedSec = 0;
+  private nextSnapshotSec = 0;
+  private rewindSnapshots: RewindSnapshot[] = [];
+  private challengeLock: ChallengeLock | null = null;
+
   // Loop
   private rafId: number | null = null;
   private lastFrameMs = 0;
   private isPaused = false;
 
-  constructor(canvas: HTMLCanvasElement, ui: GameUICallbacks) {
+  constructor(canvas: Canvas2DLike, ui: GameUICallbacks, opts?: { managedChart?: boolean }) {
     this.ui = ui;
     this.sound = new SoundEngine();
-    this.chart = new KLineChart(canvas);
+    this.chart = new KLineChart(canvas, { managed: opts?.managedChart });
 
     this.prepareScenarioForMode('real');
     this.market = new MonsterMarket(true, {
@@ -244,20 +301,27 @@ export class HoldAllInGame {
 
   private prepareScenarioForMode(playMode: PlayMode, forcedId?: string): void {
     this.playMode = playMode;
+    const lock =
+      !forcedId && this.challengeLock && this.challengeLock.playMode === playMode
+        ? this.challengeLock
+        : null;
+
     if (playMode === 'daily-real') {
       const daily = getDailyRealSpec(getTodayDateKey());
       this.dailyDateKey = daily.dateKey;
-      this.activeSeed = daily.seed;
-      this.activeRealSlice = daily.slice;
-      this.demoRealSlice = pickDemoRealSlice(daily.slice.id);
+      const lockedSlice = lock?.sliceId ? getRealSliceById(lock.sliceId) : undefined;
+      this.activeSeed = lock?.seed ?? daily.seed;
+      this.activeRealSlice = lockedSlice ?? daily.slice;
+      this.demoRealSlice = pickDemoRealSlice(this.activeRealSlice.id);
       this.activeScenario = null;
       this.newsQueue = [];
     } else if (playMode === 'real') {
       const store = HoldAllInGame.loadHistory();
-      const forced = forcedId ? getRealSliceById(forcedId) : undefined;
+      const targetId = forcedId ?? lock?.sliceId;
+      const forced = targetId ? getRealSliceById(targetId) : undefined;
       const picked = forced ?? pickBlindRealSlice(store.unlockedRealSliceIds, this.lastRealSliceId);
       this.dailyDateKey = null;
-      this.activeSeed = null;
+      this.activeSeed = lock?.seed ?? null;
       this.activeRealSlice = picked;
       this.lastRealSliceId = picked.id;
       this.demoRealSlice = pickDemoRealSlice(picked.id);
@@ -265,10 +329,11 @@ export class HoldAllInGame {
       this.newsQueue = [];
     } else if (playMode === 'history') {
       const store = HoldAllInGame.loadHistory();
-      const forced = forcedId ? getScenarioById(forcedId) : undefined;
+      const targetId = forcedId ?? lock?.scenarioId;
+      const forced = targetId ? getScenarioById(targetId) : undefined;
       const picked = forced ?? pickBlindBoxScenario(store.unlockedScenarioIds, this.lastScenarioId);
       this.dailyDateKey = null;
-      this.activeSeed = null;
+      this.activeSeed = lock?.seed ?? (lock ? picked.baseSeed : null);
       this.activeRealSlice = null;
       this.demoRealSlice = null;
       this.activeScenario = picked;
@@ -276,16 +341,65 @@ export class HoldAllInGame {
       this.newsQueue = picked.newsEvents.map((n) => ({ ...n }));
     } else {
       this.dailyDateKey = null;
-      this.activeSeed = null;
+      const classicSeed = lock?.seed ?? Math.floor(Math.random() * 0xffffffff);
+      this.activeSeed = lock?.seed ?? classicSeed;
       this.activeRealSlice = null;
       this.demoRealSlice = null;
       this.activeScenario = null;
-      const classicSeed = Math.floor(Math.random() * 0xffffffff);
       this.newsQueue = generateClassicNewsEvents(createRng(classicSeed));
     }
     this.triggeredNewsIds.clear();
     this.activeNews = null;
     this.newsImpactFlash = 0;
+  }
+
+  public setChallengeLock(lock: ChallengeLock | null): void {
+    this.challengeLock = lock ? { ...lock } : null;
+    if (lock) {
+      this.resetRoundCounters();
+      this.mode = 'demo';
+      this.ui.onClearAllOverlays?.();
+      this.ui.onClearStickyCallouts();
+      this.prepareScenarioForMode(lock.playMode);
+      this.market.reset(true, {
+        scenario: this.activeScenario,
+        realSlice: this.activeRealSlice,
+        demoRealSlice: this.demoRealSlice,
+        seed: this.activeSeed,
+        newsEvents: this.newsQueue,
+      });
+      this.chart.resetAxis();
+      this.emitHud();
+    }
+  }
+
+  public getChallengeLock(): ChallengeLock | null {
+    return this.challengeLock ? { ...this.challengeLock } : null;
+  }
+
+  public setRoundBuffs(buffs: Partial<RoundBuffs>): void {
+    if (buffs.feeFree !== undefined) this.feeFreeArmed = buffs.feeFree;
+    if (buffs.liqShield !== undefined) this.liqShieldArmed = buffs.liqShield;
+    this.emitHud();
+  }
+
+  public getArmedBuffs(): RoundBuffs {
+    return {
+      feeFree: this.feeFreeArmed,
+      liqShield: this.liqShieldArmed,
+    };
+  }
+
+  public getActiveSeed(): number | null {
+    return this.activeSeed;
+  }
+
+  public getLastRoundTrades(): CompletedTrade[] {
+    return this.trades.map((t) => ({ ...t }));
+  }
+
+  public isAwaitingRewind(): boolean {
+    return this.awaitingRewindDecision;
   }
 
   public setPlayMode(newMode: PlayMode): void {
@@ -373,6 +487,14 @@ export class HoldAllInGame {
     this.triggeredNewsIds.clear();
     this.activeNews = null;
     this.newsImpactFlash = 0;
+    this.feeFreeActive = false;
+    this.liqShieldRemaining = 0;
+    this.usedLiqShieldInRound = false;
+    this.usedRewindInRound = false;
+    this.awaitingRewindDecision = false;
+    this.roundElapsedSec = 0;
+    this.nextSnapshotSec = 0;
+    this.rewindSnapshots = [];
   }
 
   public getPlayMode(): PlayMode {
@@ -425,19 +547,19 @@ export class HoldAllInGame {
 
   public startLoop(): void {
     if (this.rafId !== null) return;
-    this.lastFrameMs = performance.now();
+    this.lastFrameMs = platform.now();
     const tick = (now: number) => {
       const dt = Math.min(0.06, Math.max(0.001, (now - this.lastFrameMs) / 1000));
       this.lastFrameMs = now;
       this.update(dt, now);
-      this.rafId = requestAnimationFrame(tick);
+      this.rafId = platform.raf(tick);
     };
-    this.rafId = requestAnimationFrame(tick);
+    this.rafId = platform.raf(tick);
   }
 
   public stopLoop(): void {
     if (this.rafId !== null) {
-      cancelAnimationFrame(this.rafId);
+      platform.cancelRaf(this.rafId);
       this.rafId = null;
     }
   }
@@ -445,7 +567,7 @@ export class HoldAllInGame {
   public setPaused(paused: boolean): void {
     this.isPaused = paused;
     if (!paused) {
-      this.lastFrameMs = performance.now();
+      this.lastFrameMs = platform.now();
     }
   }
 
@@ -467,6 +589,10 @@ export class HoldAllInGame {
   public startNewRound(fromDemoSeamless = false): void {
     this.resetRoundCounters();
     this.mode = 'playing';
+    this.feeFreeActive = this.feeFreeArmed;
+    this.liqShieldRemaining = this.liqShieldArmed ? 1 : 0;
+    this.feeFreeArmed = false;
+    this.liqShieldArmed = false;
     this.ui.onClearAllOverlays?.();
     this.ui.onClearStickyCallouts();
 
@@ -496,6 +622,8 @@ export class HoldAllInGame {
       this.chart.resetAxis();
     }
 
+    this.captureRewindSnapshot();
+    this.nextSnapshotSec = 0.5;
     this.emitHud();
   }
 
@@ -516,7 +644,7 @@ export class HoldAllInGame {
   /** Called when the player presses and holds the action button / Space */
   public pressHold(): void {
     this.sound.unlock();
-    if (this.mode === 'ended' || this.liquidationWatchTimer > 0) return;
+    if (this.mode === 'ended' || this.liquidationWatchTimer > 0 || this.awaitingRewindDecision) return;
 
     if (this.mode === 'demo') {
       this.startNewRound(true);
@@ -528,7 +656,8 @@ export class HoldAllInGame {
 
     const price = this.market.getCurrentPrice();
     const drawdown = this.market.getRecentDrawdownPct(18);
-    const buyFee = this.cashEquity * BUY_FRICTION_RATE;
+    const trend10 = this.market.getRecentPriceTrendPct(10);
+    const buyFee = this.feeFreeActive ? 0 : this.cashEquity * BUY_FRICTION_RATE;
     const netInvested = Math.max(0, this.cashEquity - buyFee);
     this.totalFrictionCost += buyFee;
     this.currentEquity = netInvested;
@@ -551,6 +680,7 @@ export class HoldAllInGame {
       peakPnl: -buyFee,
       troughPnl: -buyFee,
       entryDrawdownPct: drawdown,
+      entryTrendPct: trend10,
       lockRemaining: LOCK_DURATION_SEC,
       sellQueued: false,
       pendingSell: null,
@@ -693,8 +823,8 @@ export class HoldAllInGame {
     const slippageCost = Math.max(0, order.triggerEquity - grossExecEquity);
     this.totalSlippageCost += slippageCost;
 
-    // Sell commission + stamp tax (0.15%)
-    const sellFee = grossExecEquity * SELL_FRICTION_RATE;
+    // Sell commission + stamp tax (0.15%, or 0% with fee-free buff)
+    const sellFee = this.feeFreeActive ? 0 : grossExecEquity * SELL_FRICTION_RATE;
     this.totalFrictionCost += sellFee;
 
     const newEquity = Math.max(0, grossExecEquity - sellFee);
@@ -729,6 +859,8 @@ export class HoldAllInGame {
       wasDipBuy: pos.entryDrawdownPct >= 0.13 && returnPct > 0.04,
       wasTopSell: false,
       maxLeverage: pos.maxLeverageUsed,
+      holdCandles: Math.max(1, this.market.currentCandle.index - pos.buyIndex),
+      entryTrendPct: pos.entryTrendPct,
     };
     this.trades.push(trade);
 
@@ -861,6 +993,13 @@ export class HoldAllInGame {
 
   public update(dt: number, nowMs: number): void {
     if (this.isPaused) return;
+    this.updateLogic(dt, nowMs);
+    this.renderChart(dt, nowMs);
+  }
+
+  /** Step game & market simulation without rendering chart (for unified Mini Game 60fps loop) */
+  public updateLogic(dt: number, nowMs: number): void {
+    if (this.isPaused || this.awaitingRewindDecision) return;
 
     if (this.newsImpactFlash > 0) {
       this.newsImpactFlash = Math.max(0, this.newsImpactFlash - dt * 1.6);
@@ -880,7 +1019,6 @@ export class HoldAllInGame {
       if (this.liquidationWatchTimer <= 0) {
         this.finishRound(true, true);
       }
-      this.renderChart(dt, nowMs);
       return;
     }
 
@@ -889,17 +1027,21 @@ export class HoldAllInGame {
       const price = step.price;
 
       if (this.mode === 'playing') {
+        this.roundElapsedSec += dt;
+        if (this.roundElapsedSec >= this.nextSnapshotSec) {
+          this.captureRewindSnapshot();
+          this.nextSnapshotSec = this.roundElapsedSec + 0.5;
+        }
+
         if (step.overnightCloseStarted) {
           this.sound.playOvernightClose();
           this.emitHud();
-          this.renderChart(dt, nowMs);
           return;
         }
 
         if (step.overnightGapOpened) {
           const liquidatedOnGap = this.handleOvernightGapOpened(step.overnightGapOpened);
           if (liquidatedOnGap) {
-            this.renderChart(dt, nowMs);
             return;
           }
         }
@@ -907,7 +1049,6 @@ export class HoldAllInGame {
         if (step.realGapOpened) {
           const liquidatedOnRealGap = this.handleRealGapOpened(step.realGapOpened);
           if (liquidatedOnRealGap) {
-            this.renderChart(dt, nowMs);
             return;
           }
         }
@@ -915,7 +1056,6 @@ export class HoldAllInGame {
         // Pause timers cleanly during the 0.5s overnight auction veil
         if (this.market.overnightPauseRemaining > 0) {
           this.emitHud();
-          this.renderChart(dt, nowMs);
           return;
         }
 
@@ -924,7 +1064,6 @@ export class HoldAllInGame {
         if (this.position) {
           const liquidated = this.updateHoldingState(price, step.prevPrice, dt, nowMs);
           if (liquidated) {
-            this.renderChart(dt, nowMs);
             return;
           }
         } else if (this.postSell) {
@@ -940,8 +1079,115 @@ export class HoldAllInGame {
         this.emitHud();
       }
     }
+  }
 
+  public renderChartNow(dt: number, nowMs: number): void {
     this.renderChart(dt, nowMs);
+  }
+
+  private captureRewindSnapshot(): void {
+    const snap: RewindSnapshot = {
+      elapsedSec: this.roundElapsedSec,
+      market: this.market.captureSnapshot(),
+      cashEquity: this.cashEquity,
+      currentEquity: this.currentEquity,
+      hadOpenPosition: this.position !== null,
+      markers: this.markers.map((m) => ({ ...m })),
+      trades: this.trades.map((t) => ({ ...t })),
+      nextTradeId: this.nextTradeId,
+      maxLeverageUsedInRound: this.maxLeverageUsedInRound,
+      totalFrictionCost: this.totalFrictionCost,
+      totalSlippageCost: this.totalSlippageCost,
+      nextBrokerRoastTrade: this.nextBrokerRoastTrade,
+      overnightTradesCount: this.overnightTradesCount,
+      overnightNetPnl: this.overnightNetPnl,
+      overnightBestGapPct: this.overnightBestGapPct,
+      overnightWorstGapPct: this.overnightWorstGapPct,
+      overnightLiquidated: this.overnightLiquidated,
+      pinbarLiquidated: this.pinbarLiquidated,
+      limitDownTrapCount: this.limitDownTrapCount,
+      knifeCatchLossCount: this.knifeCatchLossCount,
+      roundPeakReturnPct: this.roundPeakReturnPct,
+      bestSingleTradePct: this.bestSingleTradePct,
+      triggeredNewsIds: Array.from(this.triggeredNewsIds),
+      activeNews: this.activeNews
+        ? { ...this.activeNews, spec: { ...this.activeNews.spec } }
+        : null,
+      newsImpactFlash: this.newsImpactFlash,
+      liqShieldRemaining: this.liqShieldRemaining,
+    };
+    this.rewindSnapshots.push(snap);
+    if (this.rewindSnapshots.length > 22) {
+      this.rewindSnapshots.shift();
+    }
+  }
+
+  /** Restores market & financial state to ~5 seconds before liquidation so player can re-trade */
+  public rewindFiveSeconds(): boolean {
+    if (!this.awaitingRewindDecision || this.rewindSnapshots.length === 0) return false;
+    const targetTime = Math.max(0, this.roundElapsedSec - 5.0);
+    let chosen = this.rewindSnapshots[0];
+    let bestDiff = Math.abs(chosen.elapsedSec - targetTime);
+    for (const s of this.rewindSnapshots) {
+      const diff = Math.abs(s.elapsedSec - targetTime);
+      if (diff <= bestDiff) {
+        bestDiff = diff;
+        chosen = s;
+      }
+    }
+
+    this.market.restoreSnapshot(chosen.market);
+    // Resume cleanly flat (finger is off screen after watching video ad) with exact 5s-ago equity
+    const safeEquity = Math.max(BUST_EQUITY_THRESHOLD + 1_000, chosen.currentEquity);
+    this.cashEquity = safeEquity;
+    this.currentEquity = safeEquity;
+    this.position = null;
+    this.postSell = null;
+    this.markers = chosen.markers.map((m) => ({ ...m }));
+    if (chosen.hadOpenPosition && this.markers.length > 0 && this.markers[this.markers.length - 1].type === 'B') {
+      this.markers.pop();
+    }
+    this.trades = chosen.trades.map((t) => ({ ...t }));
+    this.nextTradeId = chosen.nextTradeId;
+    this.maxLeverageUsedInRound = chosen.maxLeverageUsedInRound;
+    this.totalFrictionCost = chosen.totalFrictionCost;
+    this.totalSlippageCost = chosen.totalSlippageCost;
+    this.nextBrokerRoastTrade = chosen.nextBrokerRoastTrade;
+    this.overnightTradesCount = chosen.overnightTradesCount;
+    this.overnightNetPnl = chosen.overnightNetPnl;
+    this.overnightBestGapPct = chosen.overnightBestGapPct;
+    this.overnightWorstGapPct = chosen.overnightWorstGapPct;
+    this.overnightLiquidated = false;
+    this.pinbarLiquidated = false;
+    this.limitDownTrapCount = chosen.limitDownTrapCount;
+    this.knifeCatchLossCount = chosen.knifeCatchLossCount;
+    this.roundPeakReturnPct = chosen.roundPeakReturnPct;
+    this.bestSingleTradePct = chosen.bestSingleTradePct;
+    this.triggeredNewsIds = new Set(chosen.triggeredNewsIds);
+    this.activeNews = chosen.activeNews
+      ? { ...chosen.activeNews, spec: { ...chosen.activeNews.spec } }
+      : null;
+    this.newsImpactFlash = chosen.newsImpactFlash;
+    this.liqShieldRemaining = chosen.liqShieldRemaining;
+    this.roundElapsedSec = chosen.elapsedSec;
+    this.nextSnapshotSec = chosen.elapsedSec + 0.5;
+    this.usedRewindInRound = true;
+    this.awaitingRewindDecision = false;
+    this.liquidationWatchTimer = 0;
+
+    this.ui.onClearAllOverlays?.();
+    this.ui.onClearStickyCallouts();
+    this.ui.onTopBanner('⏳ 时光倒流 5 秒！重新操盘', 'gold');
+    this.sound.playTopBadge();
+    vibrate([16, 20, 24]);
+    this.emitHud();
+    return true;
+  }
+
+  public declineRewindAndFinish(): void {
+    if (!this.awaitingRewindDecision) return;
+    this.awaitingRewindDecision = false;
+    this.finishRound(true, true);
   }
 
   private handleOvernightGapOpened(gap: OvernightGapMarker): boolean {
@@ -1283,6 +1529,71 @@ export class HoldAllInGame {
     const pos = this.position!;
     const liqPrice = cause === 'overnight' ? price : (pos.liquidationPrice ?? price);
 
+    // Optional pre-round Liquidation Shield buff: blocks 1 liquidation and preserves 15% residual equity!
+    if (this.liqShieldRemaining > 0) {
+      this.liqShieldRemaining = 0;
+      this.usedLiqShieldInRound = true;
+      const savedEquity = Math.max(
+        BUST_EQUITY_THRESHOLD + 1_000,
+        Math.round(pos.buyEquity * 0.15),
+      );
+      const pnlAmount = savedEquity - pos.buyEquity;
+      const returnPct = pos.buyEquity > 0 ? pnlAmount / pos.buyEquity : -0.85;
+
+      this.cashEquity = savedEquity;
+      this.currentEquity = savedEquity;
+
+      this.trades.push({
+        id: this.nextTradeId++,
+        buyIndex: pos.buyIndex,
+        sellIndex: this.market.currentCandle.index,
+        buyPrice: pos.buyPrice,
+        sellPrice: liqPrice,
+        buyEquity: pos.buyEquity,
+        sellEquity: savedEquity,
+        pnlAmount,
+        returnPct,
+        frictionCost: pos.buyFee,
+        slippageCost: 0,
+        slippagePct: 0,
+        sellMode: 'forced',
+        maxEscapePct: 0,
+        maxDodgedAmount: 0,
+        maxSoldEarlyPct: 0,
+        wasDipBuy: false,
+        wasTopSell: false,
+        maxLeverage: pos.maxLeverageUsed,
+        holdCandles: Math.max(1, this.market.currentCandle.index - pos.buyIndex),
+        entryTrendPct: pos.entryTrendPct,
+      });
+
+      this.markers.push({
+        type: 'S',
+        candleIndex: this.market.currentCandle.index,
+        progress: this.market.candleProgress,
+        price: liqPrice,
+        returnPct,
+        pnlAmount,
+        leverage: pos.leverage,
+      });
+
+      this.position = null;
+      this.overnightLiquidated = false;
+      this.pinbarLiquidated = false;
+      this.sound.playTopBadge();
+      vibrate([24, 24, 32]);
+      this.ui.onAtmosphere('escape', 0.9);
+      this.ui.onTopBanner('🛡️ 强平护盾生效！保住 15% 残血自动平仓', 'gold');
+      this.ui.onCallout({
+        eyebrow: '强平护盾救命',
+        value: `保住 ${formatYuanInt(savedEquity)}`,
+        variant: 'gold',
+        size: 'xl',
+      });
+      this.emitHud();
+      return;
+    }
+
     this.cashEquity = 0;
     this.currentEquity = 0;
 
@@ -1307,6 +1618,8 @@ export class HoldAllInGame {
       wasTopSell: false,
       maxLeverage: pos.maxLeverageUsed,
       wasLiquidated: true,
+      holdCandles: Math.max(1, this.market.currentCandle.index - pos.buyIndex),
+      entryTrendPct: pos.entryTrendPct,
     });
 
     this.markers.push({
@@ -1335,11 +1648,8 @@ export class HoldAllInGame {
         variant: 'red',
         size: 'xl',
       });
-      this.finishRound(true, true);
     } else if (cause === 'pinbar') {
       this.pinbarLiquidated = true;
-      this.pendingPinbarRoastShown = false;
-      this.liquidationWatchTimer = 0.72;
       this.ui.onTopBanner('💥 插针精准爆破！', 'red');
       this.ui.onCallout({
         eyebrow: '插针强平 · 归零',
@@ -1347,7 +1657,6 @@ export class HoldAllInGame {
         variant: 'red',
         size: 'xl',
       });
-      this.emitHud();
     } else {
       this.ui.onTopBanner('💥 爆仓归零！', 'red');
       this.ui.onCallout({
@@ -1356,6 +1665,25 @@ export class HoldAllInGame {
         variant: 'red',
         size: 'xl',
       });
+    }
+
+    // IAA 5-second rewind offer (once per round, if host implements onLiquidationOfferRewind)
+    if (!this.usedRewindInRound && this.rewindSnapshots.length > 0 && this.ui.onLiquidationOfferRewind) {
+      const oldest = this.rewindSnapshots[0];
+      const rewindSecAvailable = Math.min(5, Math.max(1, this.roundElapsedSec - oldest.elapsedSec));
+      const handled = this.ui.onLiquidationOfferRewind({ cause, rewindSecAvailable });
+      if (handled) {
+        this.awaitingRewindDecision = true;
+        this.emitHud();
+        return;
+      }
+    }
+
+    if (cause === 'pinbar') {
+      this.pendingPinbarRoastShown = false;
+      this.liquidationWatchTimer = 0.72;
+      this.emitHud();
+    } else {
       this.finishRound(true, true);
     }
   }
@@ -1462,7 +1790,7 @@ export class HoldAllInGame {
       const pos = this.position;
       const finalPrice = this.market.getCurrentPrice();
       const grossFinalEquity = this.computePositionEquity(pos, finalPrice);
-      const sellFee = grossFinalEquity * SELL_FRICTION_RATE;
+      const sellFee = this.feeFreeActive ? 0 : grossFinalEquity * SELL_FRICTION_RATE;
       this.totalFrictionCost += sellFee;
 
       let slippageCost = 0;
@@ -1507,6 +1835,8 @@ export class HoldAllInGame {
         wasDipBuy: pos.entryDrawdownPct >= 0.13 && returnPct > 0.04,
         wasTopSell: false,
         maxLeverage: pos.maxLeverageUsed,
+        holdCandles: Math.max(1, this.market.currentCandle.index - pos.buyIndex),
+        entryTrendPct: pos.entryTrendPct,
       });
 
       this.markers.push({
@@ -1672,6 +2002,9 @@ export class HoldAllInGame {
       busted,
       liquidated,
       beatPct: this.estimateBeatPct(totalReturnPct, liquidated),
+      isRevived: this.usedRewindInRound || undefined,
+      usedFeeFree: this.feeFreeActive || undefined,
+      usedLiqShield: this.usedLiqShieldInRound || undefined,
       personaTitle: title,
       personaQuote: quote,
     };
@@ -1870,6 +2203,10 @@ export class HoldAllInGame {
       pendingSell: this.position?.pendingSell ?? null,
       totalFrictionCost: this.totalFrictionCost,
       totalSlippageCost: this.totalSlippageCost,
+      feeFreeActive: this.feeFreeActive,
+      liqShieldRemaining: this.liqShieldRemaining,
+      usedRewindInRound: this.usedRewindInRound,
+      awaitingRewindDecision: this.awaitingRewindDecision,
     });
   }
 
@@ -1886,7 +2223,7 @@ export class HoldAllInGame {
       realBeatBuyHoldCount: 0,
     };
     try {
-      const raw = localStorage.getItem(HISTORY_STORAGE_KEY);
+      const raw = platform.storage.getItem(HISTORY_STORAGE_KEY);
       if (!raw) return empty;
       const parsed = JSON.parse(raw) as Partial<HistoryStore>;
       return {
@@ -1941,7 +2278,8 @@ export class HoldAllInGame {
         }
       }
 
-      if (summary.playMode === 'daily-real' && summary.dailyDate) {
+      // Revived rounds do NOT pollute pure daily real-market records
+      if (summary.playMode === 'daily-real' && summary.dailyDate && !summary.isRevived) {
         const prev: DailyRecord | undefined = store.dailyRealRecords[summary.dailyDate];
         store.dailyRealRecords[summary.dailyDate] = {
           date: summary.dailyDate,
@@ -1959,7 +2297,7 @@ export class HoldAllInGame {
       if (store.records.length > 30) {
         store.records = store.records.slice(0, 30);
       }
-      localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(store));
+      platform.storage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(store));
       return {
         unlockedCount: store.unlockedScenarioIds.length,
         realUnlockedCount: store.unlockedRealSliceIds.length,
@@ -1971,10 +2309,6 @@ export class HoldAllInGame {
   }
 
   public static clearHistory(): void {
-    try {
-      localStorage.removeItem(HISTORY_STORAGE_KEY);
-    } catch {
-      // ignore
-    }
+    platform.storage.removeItem(HISTORY_STORAGE_KEY);
   }
 }

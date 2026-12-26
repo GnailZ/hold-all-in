@@ -1,0 +1,36 @@
+{
+  "description": "《满仓拿住！》微信小游戏版（纯 IAA 免版号）",
+  "appid": "touristappid",
+  "projectname": "hold-all-in-minigame",
+  "compileType": "game",
+  "libVersion": "3.7.1",
+  "packOptions": {
+    "ignore": [
+      {
+        "value": "WECHAT_SETUP.md",
+        "type": "file"
+      }
+    ]
+  },
+  "setting": {
+    "urlCheck": true,
+    "es6": false,
+    "enhance": false,
+    "postcss": false,
+    "minified": true,
+    "newFeature": true,
+    "autoAudits": false,
+    "coverView": true,
+    "showShadowRootInWxmlPanel": false,
+    "uglifyFileName": false,
+    "checkInvalidKey": true,
+    "checkSiteMap": false,
+    "uploadWithSourceMap": false,
+    "babelSetting": {
+      "ignore": [],
+      "disablePlugins": [],
+      "outputPath": ""
+    }
+  },
+  "condition": {}
+}

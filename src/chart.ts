@@ -1,3 +1,4 @@
+import { platform, type Canvas2DLike } from './platform';
 import type {
   ActivePosition,
   Candle,
@@ -61,15 +62,36 @@ function formatSignedPct(val: number): string {
   return `${sign}${pct.toFixed(1)}%`;
 }
 
+function roundRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+): void {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + w, y, x + w, y + h, radius);
+  ctx.arcTo(x + w, y + h, x, y + h, radius);
+  ctx.arcTo(x, y + h, x, y, radius);
+  ctx.arcTo(x, y, x + w, y, radius);
+  ctx.closePath();
+}
+
 /**
  * High-DPR 60fps Canvas 2D K-Line & Telemetry Renderer (v3: Overnight Gaps, Pinbars & Liquidation Line)
  */
 export class KLineChart {
-  private canvas: HTMLCanvasElement;
+  private canvas: Canvas2DLike;
   private ctx: CanvasRenderingContext2D;
+  private offsetX = 0;
+  private offsetY = 0;
   private width = 390;
   private height = 520;
   private dpr = 1;
+  private managed = false;
 
   private viewMinPct = -0.35;
   private viewMaxPct = 0.25;
@@ -77,28 +99,41 @@ export class KLineChart {
 
   private inlineFloats: InlineFloatText[] = [];
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: Canvas2DLike, opts?: { managed?: boolean }) {
     this.canvas = canvas;
+    this.managed = Boolean(opts?.managed);
     const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) {
       throw new Error('Could not initialize 2D canvas context');
     }
     this.ctx = ctx;
-    this.resize();
+    if (!this.managed) {
+      this.resize();
+    }
+  }
+
+  public setViewport(x: number, y: number, width: number, height: number, dpr: number): void {
+    this.offsetX = x;
+    this.offsetY = y;
+    this.width = Math.max(180, width);
+    this.height = Math.max(180, height);
+    this.dpr = Math.max(1, dpr);
   }
 
   public resize(): void {
-    const parent = this.canvas.parentElement;
-    if (!parent) return;
-    const rect = parent.getBoundingClientRect();
-    this.width = Math.max(240, rect.width);
-    this.height = Math.max(240, rect.height);
-    this.dpr = Math.min(window.devicePixelRatio || 1, 3);
+    if (this.managed) return;
+    const measured = platform.measureCanvasContainer(this.canvas);
+    if (!measured) return;
+    this.width = measured.width;
+    this.height = measured.height;
+    this.dpr = platform.getDevicePixelRatio();
 
     this.canvas.width = Math.round(this.width * this.dpr);
     this.canvas.height = Math.round(this.height * this.dpr);
-    this.canvas.style.width = `${this.width}px`;
-    this.canvas.style.height = `${this.height}px`;
+    if (this.canvas.style) {
+      this.canvas.style.width = `${this.width}px`;
+      this.canvas.style.height = `${this.height}px`;
+    }
   }
 
   public resetAxis(): void {
@@ -108,7 +143,7 @@ export class KLineChart {
 
   public pushInlineFloat(text: string, color: 'red' | 'green' | 'gold', price: number): void {
     const hex = color === 'red' ? COLORS.redBright : color === 'green' ? COLORS.greenBright : COLORS.gold;
-    const now = performance.now();
+    const now = platform.now();
     const recentCount = this.inlineFloats.filter((f) => now - f.createdAt < 750).length;
     this.inlineFloats.push({
       text,
@@ -129,8 +164,15 @@ export class KLineChart {
     const h = this.height;
 
     ctx.save();
-    ctx.scale(this.dpr, this.dpr);
-    ctx.clearRect(0, 0, w, h);
+    if (this.managed) {
+      ctx.setTransform(this.dpr, 0, 0, this.dpr, this.offsetX * this.dpr, this.offsetY * this.dpr);
+      ctx.beginPath();
+      ctx.rect(0, 0, w, h);
+      ctx.clip();
+    } else {
+      ctx.scale(this.dpr, this.dpr);
+      ctx.clearRect(0, 0, w, h);
+    }
 
     const padTop = 58;
     const padBottom = 56;
@@ -586,8 +628,7 @@ export class KLineChart {
         const rawPillY = isUp ? bandTop - pillH - 4 : bandTop + bandH + 4;
         const pillY = Math.max(topY - 6, Math.min(bottomY - pillH - 4, rawPillY));
 
-        ctx.beginPath();
-        ctx.roundRect(clampedX, pillY, pillW, pillH, 5);
+        roundRectPath(ctx, clampedX, pillY, pillW, pillH, 5);
         ctx.fillStyle = isUp ? 'rgba(239, 86, 86, 0.24)' : 'rgba(80, 200, 150, 0.24)';
         ctx.fill();
         ctx.strokeStyle = isUp ? 'rgba(255, 110, 102, 0.55)' : 'rgba(92, 219, 165, 0.55)';
@@ -626,8 +667,7 @@ export class KLineChart {
         const clampedX = Math.max(8, Math.min(canvasW - 50 - pillW, gx - pillW / 2));
         const pillY = topY - 12;
 
-        ctx.beginPath();
-        ctx.roundRect(clampedX, pillY, pillW, pillH, 6);
+        roundRectPath(ctx, clampedX, pillY, pillW, pillH, 6);
         ctx.fillStyle = isUp ? 'rgba(239, 86, 86, 0.22)' : 'rgba(80, 200, 150, 0.22)';
         ctx.fill();
         ctx.strokeStyle = isUp ? 'rgba(255, 110, 102, 0.5)' : 'rgba(92, 219, 165, 0.5)';
@@ -684,8 +724,7 @@ export class KLineChart {
     const pillX = w - pillW - 8;
     const pillY = clampedY - pillH / 2;
 
-    ctx.beginPath();
-    ctx.roundRect(pillX, pillY, pillW, pillH, 6);
+    roundRectPath(ctx, pillX, pillY, pillW, pillH, 6);
     ctx.fillStyle = `rgba(255, 45, 85, ${(0.88 * dangerPulse).toFixed(3)})`;
     ctx.fill();
     ctx.strokeStyle = 'rgba(255, 190, 200, 0.45)';

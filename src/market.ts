@@ -75,6 +75,30 @@ export interface MarketStepResult {
   realGapOpened: OvernightGapMarker | null;
 }
 
+export interface MarketSnapshot {
+  basePrice: number;
+  candles: Candle[];
+  currentCandle: Candle;
+  candleProgress: number;
+  roundCandlesElapsed: number;
+  roundTotalCandles: number;
+  roundStartCandleIndex: number;
+  currentDay: number;
+  overnightPauseRemaining: number;
+  overnightGaps: OvernightGapMarker[];
+  pendingOvernightAtCandle: number | null;
+  triggeredPatternKeys: string[];
+  activeFakeout: ActiveFakeoutRuntime | null;
+  triggeredPreMoveIds: string[];
+  segments: PhaseSegment[];
+  segIdx: number;
+  segRemaining: number;
+  plan: ActiveCandlePlan | null;
+  realPlan: ActiveRealCandlePlan | null;
+  activeRealBarIdx: number;
+  newsShock: NewsShockOverride | null;
+}
+
 /**
  * Real-Market Friction & Native Historical K-Line Engine (v4)
  * Supports:
@@ -1178,6 +1202,67 @@ export class MonsterMarket {
     }
     if (maxHi <= 0) return 0;
     return (maxHi - this.currentCandle.close) / maxHi;
+  }
+
+  /** Recent lookback price trend ratio for chase-high behavioral diagnosis */
+  public getRecentPriceTrendPct(lookback = 10): number {
+    if (this.candles.length === 0) return 0;
+    const refIdx = Math.max(0, this.candles.length - lookback);
+    const refPrice = this.candles[refIdx].open;
+    if (refPrice <= 0) return 0;
+    return (this.currentCandle.close - refPrice) / refPrice;
+  }
+
+  /** Lightweight deep copy of current market state for 5-second rewind */
+  public captureSnapshot(): MarketSnapshot {
+    return {
+      basePrice: this.basePrice,
+      candles: this.candles.map((c) => ({ ...c })),
+      currentCandle: { ...this.currentCandle },
+      candleProgress: this.candleProgress,
+      roundCandlesElapsed: this.roundCandlesElapsed,
+      roundTotalCandles: this.roundTotalCandles,
+      roundStartCandleIndex: this.roundStartCandleIndex,
+      currentDay: this.currentDay,
+      overnightPauseRemaining: this.overnightPauseRemaining,
+      overnightGaps: this.overnightGaps.map((g) => ({ ...g })),
+      pendingOvernightAtCandle: this.pendingOvernightAtCandle,
+      triggeredPatternKeys: Array.from(this.triggeredPatternKeys),
+      activeFakeout: this.activeFakeout ? { ...this.activeFakeout } : null,
+      triggeredPreMoveIds: Array.from(this.triggeredPreMoveIds),
+      segments: this.segments.map((s) => ({ ...s })),
+      segIdx: this.segIdx,
+      segRemaining: this.segRemaining,
+      plan: this.plan ? { ...this.plan } : null,
+      realPlan: this.realPlan ? { ...this.realPlan } : null,
+      activeRealBarIdx: this.activeRealBarIdx,
+      newsShock: this.newsShock ? { ...this.newsShock } : null,
+    };
+  }
+
+  /** Restores market state from a captured snapshot cleanly */
+  public restoreSnapshot(snap: MarketSnapshot): void {
+    this.basePrice = snap.basePrice;
+    this.candles = snap.candles.map((c) => ({ ...c }));
+    this.currentCandle = { ...snap.currentCandle };
+    this.candleProgress = snap.candleProgress;
+    this.roundCandlesElapsed = snap.roundCandlesElapsed;
+    this.roundTotalCandles = snap.roundTotalCandles;
+    this.roundStartCandleIndex = snap.roundStartCandleIndex;
+    this.currentDay = snap.currentDay;
+    this.overnightPauseRemaining = snap.overnightPauseRemaining;
+    this.overnightGaps = snap.overnightGaps.map((g) => ({ ...g }));
+    this.pendingOvernightAtCandle = snap.pendingOvernightAtCandle;
+    this.triggeredPatternKeys = new Set(snap.triggeredPatternKeys);
+    this.activeFakeout = snap.activeFakeout ? { ...snap.activeFakeout } : null;
+    this.triggeredPreMoveIds = new Set(snap.triggeredPreMoveIds);
+    this.segments = snap.segments.map((s) => ({ ...s }));
+    this.segIdx = snap.segIdx;
+    this.segRemaining = snap.segRemaining;
+    if (snap.plan) this.plan = { ...snap.plan };
+    this.realPlan = snap.realPlan ? { ...snap.realPlan } : null;
+    this.activeRealBarIdx = snap.activeRealBarIdx;
+    this.newsShock = snap.newsShock ? { ...snap.newsShock } : null;
   }
 
   public getRoundProgress(): number {

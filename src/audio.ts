@@ -1,3 +1,4 @@
+import { platform } from './platform';
 import type { LeverageTier, NewsTagType } from './types';
 
 /**
@@ -13,12 +14,8 @@ export class SoundEngine {
   private lastHeartbeatTime = 0;
 
   constructor() {
-    try {
-      const saved = localStorage.getItem('hold_all_in_muted');
-      if (saved === '1') this.muted = true;
-    } catch {
-      // ignore storage errors
-    }
+    const saved = platform.storage.getItem('hold_all_in_muted');
+    if (saved === '1') this.muted = true;
   }
 
   public isMuted(): boolean {
@@ -27,11 +24,7 @@ export class SoundEngine {
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
-    try {
-      localStorage.setItem('hold_all_in_muted', muted ? '1' : '0');
-    } catch {
-      // ignore
-    }
+    platform.storage.setItem('hold_all_in_muted', muted ? '1' : '0');
   }
 
   public toggleMute(): boolean {
@@ -46,21 +39,26 @@ export class SoundEngine {
   public unlock(): void {
     if (this.muted) return;
     if (!this.ctx) {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return;
-      this.ctx = new AudioCtx();
+      this.ctx = platform.createAudioContext();
+      if (!this.ctx) return;
     }
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+    if (this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
+      try {
+        const res = this.ctx.resume();
+        if (res && typeof (res as Promise<void>).catch === 'function') {
+          (res as Promise<void>).catch(() => {});
+        }
+      } catch {
+        // ignore audio resume failures
+      }
     }
   }
 
   private getReadyCtx(): AudioContext | null {
     if (this.muted) return null;
     if (!this.ctx) this.unlock();
-    if (!this.ctx || this.ctx.state !== 'running') return null;
+    if (!this.ctx) return null;
+    if (this.ctx.state && this.ctx.state !== 'running') return null;
     return this.ctx;
   }
 
@@ -74,57 +72,70 @@ export class SoundEngine {
   ): void {
     const ctx = this.getReadyCtx();
     if (!ctx) return;
+    try {
+      const now = ctx.currentTime + delay;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
 
-    const now = ctx.currentTime + delay;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      if (endFreq !== undefined) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
+      }
 
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, now);
-    if (endFreq !== undefined) {
-      osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(volume, now + Math.min(0.012, duration * 0.25));
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+
+      osc.start(now);
+      osc.stop(now + duration + 0.02);
+    } catch {
+      // safe degrade if WebAudio node method unsupported
     }
-
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(volume, now + Math.min(0.012, duration * 0.25));
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-
-    osc.start(now);
-    osc.stop(now + duration + 0.02);
   }
 
   private playNoiseBurst(duration: number, volume: number, delay = 0): void {
     const ctx = this.getReadyCtx();
     if (!ctx) return;
-    const now = ctx.currentTime + delay;
-    const sampleCount = Math.max(1, Math.floor(ctx.sampleRate * duration));
-    const buffer = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let i = 0; i < sampleCount; i++) {
-      data[i] = (Math.random() * 2 - 1) * (1 - i / sampleCount);
+    try {
+      if (typeof ctx.createBuffer !== 'function' || typeof ctx.createBufferSource !== 'function') {
+        return;
+      }
+      const now = ctx.currentTime + delay;
+      const sampleCount = Math.max(1, Math.floor((ctx.sampleRate || 44100) * duration));
+      const buffer = ctx.createBuffer(1, sampleCount, ctx.sampleRate || 44100);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < sampleCount; i++) {
+        data[i] = (Math.random() * 2 - 1) * (1 - i / sampleCount);
+      }
+
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(volume, now);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+      if (typeof ctx.createBiquadFilter === 'function') {
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(1400, now);
+        filter.Q.setValueAtTime(0.9, now);
+        src.connect(filter);
+        filter.connect(gain);
+      } else {
+        src.connect(gain);
+      }
+      gain.connect(ctx.destination);
+
+      src.start(now);
+      src.stop(now + duration + 0.02);
+    } catch {
+      // safe degrade
     }
-
-    const src = ctx.createBufferSource();
-    src.buffer = buffer;
-
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(1400, now);
-    filter.Q.setValueAtTime(0.9, now);
-
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(volume, now);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(ctx.destination);
-
-    src.start(now);
-    src.stop(now + duration + 0.02);
   }
 
   public playSoftClick(): void {
@@ -214,7 +225,7 @@ export class SoundEngine {
   public playHoldTick(returnPct: number, stepDeltaPct: number, leverage: LeverageTier = 1): void {
     const ctx = this.getReadyCtx();
     if (!ctx) return;
-    const nowMs = performance.now();
+    const nowMs = platform.now();
 
     if (leverage >= 3) {
       const hbInterval = leverage === 5 ? 340 : 540;

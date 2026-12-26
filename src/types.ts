@@ -165,6 +165,10 @@ export interface CompletedTrade {
   wasTopSell: boolean;
   maxLeverage: LeverageTier;
   wasLiquidated?: boolean;
+  /** Candles held (sellIndex - buyIndex) for behavioral diagnosis */
+  holdCandles?: number;
+  /** Recent 10-bar price rise before entry (> 0.04 indicates chasing highs) */
+  entryTrendPct?: number;
 }
 
 export interface PendingSellOrder {
@@ -200,6 +204,8 @@ export interface ActivePosition {
   troughPnl: number;
   /** Price drop from recent high when entering (for 精准抄底 / 半山腰抄底王 detection) */
   entryDrawdownPct: number;
+  /** Recent 10-bar price rise when entering (for chase-high diagnosis) */
+  entryTrendPct: number;
   /** T+1 lightweight 0.9s lock period remaining */
   lockRemaining: number;
   /** True if player released during 0.9s lock -> auto-queues sell when lock expires */
@@ -301,6 +307,9 @@ export interface RoundSummary {
   unlockedCount?: number;
   totalScenarios?: number;
   isNewUnlock?: boolean;
+  isRevived?: boolean;
+  usedFeeFree?: boolean;
+  usedLiqShield?: boolean;
   personaTitle: string;
   personaQuote: string;
 }
